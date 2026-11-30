@@ -2,8 +2,6 @@ import pytest
 
 import sympy as sp
 from sympy import ZZ, QQ, RR, EX
-from sympy.polys.fields import FracElement
-from sympy.polys.rings import PolyElement
 
 from chimera.qpoly import QuasiPolynomialElement, QuasiPolynomialRing, CachedPoly, hermite_interpolator
 
@@ -18,6 +16,7 @@ qr = QuasiPolynomialRing(cd, sigma)
 # some symbols
 a = sp.sqrt(2)
 b = sp.pi
+
 
 def case_0():
     # positive integer exponents
@@ -286,3 +285,15 @@ def test_hermite_interpolator():
 
     sp.plot(f.subs(sigma, sp.exp(s)), (s, 0,5))
     sp.plot(h, (s, 0, 5))
+
+
+def test_DM():
+    m = sp.Matrix([
+        [
+            -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4,
+            (-3 * s ** 2 + 17 * s + 140) / (94 * sigma ** (sp.log(2) / 4))
+        ],
+        [0, 1]
+    ])
+    dm = m.to_DM(qr)
+    print(dm)

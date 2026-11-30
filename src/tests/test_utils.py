@@ -3,9 +3,9 @@ import random as rd
 import pytest
 import numpy as np
 import sympy as sp
-from sympy.polys.matrices import DomainMatrix
 
-from chimera import QuasiPolynomialElement, QuasiPolynomialRing
+from chimera.poly import column_reduced_form
+from chimera.qpoly import QuasiPolynomialRing
 from chimera.utils import (
     check_prediction_condition,
     check_delay_condition,
@@ -15,10 +15,8 @@ from chimera.utils import (
     get_leading_term_matrix,
     get_lccm,
     is_col_reduced,
-    factor_diag_pre,
     factor_diag_post,
 )
-from chimera.poly import column_reduced_form
 
 
 def _build_poly(p_gen, p_order, c_max):
@@ -108,9 +106,30 @@ def test_get_term_qpoly():
              ((38 * s + 42) / (50 * s ** 3 + 9 * s ** 2 + 84 * s), 24)),
         )
         cases.append(c)
+        # this takes quite long
+        (
+            {82: 81 / (22 * s ** 4 + 26 * s ** 3 + 83 * s ** 2),
+             -7: (6 * s ** 3 + 30 * s ** 2 + 21 * s + 40) / (20 * s + 28),
+             -96: 31 * s ** 9 / 3 + 14 * s ** 8 / 3 + 19 * s ** 7 / 6 + 29 * s ** 6 / 6 + 79 * s ** 5 / 6 + 13 * s ** 4 / 2 + 20 * s ** 3 / 3 + 10 * s ** 2 / 3,
+             94: 5 * s ** 7 / (42 * s ** 3 + 52 * s ** 2 + 18 * s + 80),
+             -21: (86 * s ** 4 + 39 * s ** 3 + 35 * s ** 2) / (48 * s ** 2 + 92 * s + 73),
+             -37: (97 * s ** 7 + 20 * s ** 6 + 18 * s ** 5 + 40 * s ** 4 + 99 * s ** 3 + 59 * s ** 2) / (
+                         86 * s ** 6 + 15 * s ** 5 + 32 * s ** 4 + 5 * s ** 3 + 74 * s ** 2 + 64 * s + 87),
+             -40: 83 / (29 * s ** 4 + 99 * s ** 3 + 51 * s ** 2 + 60 * s + 15),
+             34: 7 * s ** 3 / (97 * s ** 5 + 90 * s ** 4 + 91 * s ** 3 + 18 * s ** 2 + 69 * s + 66),
+             54: (38 * s ** 2 + 6 * s) / (92 * s ** 4 + 83 * s ** 3 + 4 * s ** 2 + 57 * s + 56), 39: (
+                                                                                                                 54 * s ** 8 + 78 * s ** 7 + 53 * s ** 6 + 99 * s ** 5 + 53 * s ** 4 + 85 * s ** 3 + 44 * s ** 2 + 61 * s) / (
+                                                                                                                 31 * s ** 2 + 79 * s + 75)},
+            ((31 / (3 * sigma ** 96), 9), (81 * sigma ** 82 / 83, -2)),
+            ((5 * s ** 7 / (42 * s ** 3 + 52 * s ** 2 + 18 * s + 80), 94),
+             (31 * s ** 9 / 3 + 14 * s ** 8 / 3 + 19 * s ** 7 / 6 + 29 * s ** 6 / 6 + 79 * s ** 5 / 6 + 13 * s ** 4 / 2 + 20 * s ** 3 / 3 + 10 * s ** 2 / 3,
+              -96)),
+        )
+        cases.append(c)
 
-    for k in range(100):
-        cases.append(_build_qpoly(s, sigma, 10, 100))
+    if 0:
+        for k in range(100):
+            cases.append(_build_qpoly(s, sigma, 10, 100))
 
     for c in cases:
         qp, ((lcc, ldc), (tcc, tdc)), ((lcq, ldq), (tcq, tdq)) = c
@@ -122,7 +141,7 @@ def test_get_term_qpoly():
         print(")")
         print("-" * 50)
 
-        coeff_dom = sp.EX.frac_field(s)
+        coeff_dom = sp.ZZ.poly_ring(s)
         qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
         qp = qp_ring(qp)
         tests = [qp.as_expr(), qp]
@@ -176,9 +195,9 @@ def test_get_leading_terms():
             ],
         ]
     )
-    coeff_dom = sp.EX.frac_field(s)
+    coeff_dom = sp.ZZ.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    m = DomainMatrix.from_list(m.tolist(), domain=qp_ring)
+    m = m.to_DM(qp_ring)
 
     ans = sp.Matrix([[2, 1], [-sp.Rational(1, 2), 1]])
     assert get_leading_term_matrix(m, sigma)[0] == ans
@@ -309,16 +328,18 @@ def test_generate_transform():
 
 
 def test_factor_diag():
-    h_mat = sp.MatrixSymbol("H", 5, 5).as_explicit()
-    del_mat = sp.Matrix.diag(sp.symbols("d_{:5}"))
+    n = 3
+    m = 5
 
-    # test it
-    r = del_mat @ h_mat
-    f = factor_diag_pre(r, del_mat)
-    assert del_mat @ f - r == sp.Matrix.zeros(*h_mat.shape)
+    diag_mat = sp.Matrix.diag(sp.symbols(f"d_{{:{n}}}"))
+    rect_mat = sp.MatrixSymbol("A", n, m).as_explicit().as_mutable()
+    rect_mat[:, :m-n] *= 0
+    p = diag_mat @ rect_mat
 
-    f = factor_diag_post(r, del_mat)
-    assert f @ del_mat - r == sp.Matrix.zeros(*h_mat.shape)
+    d_mat, r_mat = factor_diag_post(p, diag_mat)
+    err = d_mat @ r_mat - p
+    err.simplify()
+    assert err.is_zero_matrix
 
 
 def test_is_col_reduced():

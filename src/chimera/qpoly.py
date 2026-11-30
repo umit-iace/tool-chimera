@@ -292,7 +292,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             if not isinstance(coeff , DomainElement):
                 coeff  = F.from_sympy(coeff)
 
-            coeff  = F.convert(coeff )
+            coeff  = F.convert(coeff)
             rat_coeffs[exp] = coeff
         return cls.from_fraction_coefficients(ring, rat_coeffs)
 
@@ -775,9 +775,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         P = self.ring.domain
         return P.get_field().field.new(self._numer.get(exp, self.ring.domain.zero), self._denom)
 
-    def iterterms(self):
+    def numer_iterterms(self):
         """Iterator over terms of a quasipolynomial. """
-        return iter(zip(self.exponents(), self.coefficients()))
+        return iter(self._numer.items())
 
     # def diff(f, x):
     #     """Compute partial derivative w.r.t. ``x``.

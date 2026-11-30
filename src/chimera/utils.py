@@ -271,23 +271,24 @@ def get_term(
         ld = sp.S.NegativeInfinity
         td = sp.S.Infinity
         lc = tc = _p.ring.zero
-        for e, c in _p.items():
-            (_lc, _ld), (_tc, _td) = _handle_fracelement(c)
-            _lc = QuasiPolynomialElement.from_dict(_p.ring, {e: _lc})
+        (d_lc, d_ld), (d_tc, d_td) = _handle_polyelement(_p.denom)
+        for e, c in _p.numer_iterterms():
+            (_lc, _ld), (_tc, _td) = _handle_polyelement(c)
+            _lc = _p.ring({e: _lc})
             if _ld == ld:
                 lc += _lc
             elif _ld > ld:
                 ld = _ld
                 lc = _lc
 
-            _tc = QuasiPolynomialElement.from_dict(_p.ring, {e: _tc})
+            _tc = _p.ring({e: _tc})
             if _td == td:
                 tc += _tc
             elif _td < td:
                 td = _td
                 tc = _tc
 
-        return (lc, ld), (tc, td)
+        return (lc / d_lc, ld - d_ld), (tc / d_tc, td - d_td)
 
     # maybe it is a quasipolynomial?
     if isinstance(e, QuasiPolynomialElement):
@@ -520,20 +521,21 @@ def zero_upper_right(mat):
     return res
 
 
-def factor_diag_pre(mat, diag_mat):
-    assert diag_mat.shape[1] == mat.shape[0]
-    res = sp.Matrix.zeros(*mat.shape)
-    for r in range(mat.shape[0]):
-        res[r, :] = mat[r, :] / diag_mat[r, r]
-    return res
-
-
 def factor_diag_post(mat, diag_mat):
-    assert mat.shape[1] == diag_mat.shape[0]
-    res = sp.Matrix.zeros(*mat.shape)
+    assert mat.shape[0] == diag_mat.shape[0]
+    assert diag_mat.is_diagonal()
+    new_mat = sp.Matrix.zeros(*diag_mat.shape)
+    new_diag = sp.Matrix.zeros(*mat.shape)
+
+    skipped = 0
     for c in range(mat.shape[1]):
-        res[:, c] = mat[:, c] / diag_mat[c, c]
-    return res
+        if mat[:, c].is_zero_matrix:
+            skipped += 1
+            continue
+        ct = c - skipped
+        new_mat[:, ct] = mat[:, c] / diag_mat[ct, ct]
+        new_diag[ct, c] = diag_mat[ct, ct]
+    return new_mat, new_diag
 
 
 def simplify_conv_integrals(expr):

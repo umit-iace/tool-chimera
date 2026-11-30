@@ -1,13 +1,19 @@
 import pytest
 import time
 
-from sympy import Matrix, sqrt, symbols, exp
+from sympy import Matrix, sqrt, symbols, exp, QQ, EX
 from sympy.core.random import verify_numerically
 
-from chimera import QPoly, get_matrix_terms
+from chimera import QuasiPolynomialRing, get_matrix_terms
 from chimera.utils import get_term
 
-s, sigma = symbols("s sigma")
+# generators
+sigma = symbols("sigma", positive=True)
+s = symbols("s")
+
+# fields and rings
+cd = EX.poly_ring(s)
+qr = QuasiPolynomialRing(cd, sigma)
 
 mrg = Matrix([
     [sigma ** (-2 * sqrt(7) / 3 + 2 * sqrt(11) / 3) * (
@@ -453,7 +459,7 @@ def test_qpoly_short():
     mat = mrg[:2, :]
     for idx, expr in mat.iter_items():
         print(idx)
-        q = QPoly(expr, sigma)
+        q = qr(expr)
         assert verify_numerically(expr, q.as_expr())
     total = time.perf_counter() - start
     print(f"Parsing a {mat.shape} matrix took {total} seconds.")
@@ -465,7 +471,7 @@ def test_qpoly_long():
     start = time.perf_counter()
     for idx, expr in mrg.iter_items():
         print(idx)
-        q = QPoly(expr, sigma)
+        q = qr(expr)
         assert verify_numerically(expr, q.as_expr())
     total = time.perf_counter() - start
     print(f"Parsing a 3x3 matrix took {total} seconds.")
