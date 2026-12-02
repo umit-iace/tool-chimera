@@ -96,7 +96,7 @@ def case_6():
 
 
 def case_7():
-    expr = sigma**(-3 - sp.sqrt(5) + 2*sp.sqrt(7))*(-36*s**2/5 + 72*s/5 - 36/5)/(9*s)
+    expr = sigma**(-3 - sp.sqrt(5) + 2*sp.sqrt(7))*(-QQ(36,5)*s**2 + s*QQ(72,5) - QQ(36,5))/(9*s)
     return expr,
 
 
@@ -225,13 +225,8 @@ def test_as_numer_denom():
             assert err.simplify() == 0
 
 
-@pytest.mark.skip(reason="Not implemented yet")
 def test_diff():
-    for c in [
-        case_0, case_1, case_2, case_3, case_4,
-        # case_5,
-        case_6
-    ]:
+    for c in [ case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7 ]:
         for expr in c():
             expr_deriv = expr.subs(sigma, sp.exp(s))
             qp_deriv = QuasiPolynomialElement.from_expr(qr, expr)

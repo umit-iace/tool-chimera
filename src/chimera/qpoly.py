@@ -779,18 +779,22 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         """Iterator over terms of a quasipolynomial. """
         return iter(self._numer.items())
 
-    # def diff(f, x):
-    #     """Compute partial derivative w.r.t. ``x``.
-    #
-    #     This will take into account that we have q_gen = exp(c_gen)
-    #
-    #     """
-    #     gd = {}
-    #     for expv, coeff in f.iterterms():
-    #         idx = coeff.field.symbols.index(x)
-    #         c_dx = coeff.diff(coeff.field.gens[idx])
-    #         gd[expv] = c_dx + coeff * expv
-    #     return f.ring(gd)
+    def diff(f, x):
+        """Compute partial derivative w.r.t. ``x``.
+
+        This will take into account that we have q_gen = exp(c_gen)
+        """
+        P = f.ring.domain
+        idx = P.symbols.index(x)
+
+        numer_dx = {}
+        x_gen = P.gens[idx]
+        denom_dx = f.denom.diff(x_gen)
+        for exp, coeff in f._numer.items():
+            c_dx = coeff.diff(x_gen)
+            numer_dx[exp] = (c_dx + coeff * exp) * f.denom - coeff * denom_dx
+
+        return f.new(numer_dx, f.denom**2, normalize=False)
 
     def boundary_ratio(f, g, *, mode: str):
         ring = f.ring
