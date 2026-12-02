@@ -89,6 +89,8 @@ def test_make_entire():
 
 
 def test_qplde_single():
+    coeff_dom = sp.QQ.poly_ring(s)
+    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
     xl = [
         (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
         s * sigma ** sp.sqrt(5) + 1,
@@ -122,8 +124,8 @@ def test_qplde_single():
         print(f"by")
         pprint(y, wrap_line=False)
 
-        xp = QPoly(x, sigma)
-        yp = QPoly(y, sigma)
+        xp = qp_ring(x)
+        yp = qp_ring(y)
         qep, rep = qplde_single(xp, yp, s)
         qe = qep.as_expr()
         re = rep.as_expr()

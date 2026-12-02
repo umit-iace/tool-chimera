@@ -4,9 +4,11 @@ from operator import ge, gt, le, lt
 from typing import Any, Union, Dict
 
 import sympy as sp
-from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing
+from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr
+from sympy.simplify.cse_main import Unevaluated
 from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify
+from sympy.core.function import Application, AppliedUndef
 from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
 from sympy.polys.fields import FracElement
@@ -167,7 +169,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         _hash = self._hash
         if _hash is None:
             self._hash = _hash = hash((self.ring,
-                                       frozenset(self._numer, self._denom)))
+                                       frozenset((self._numer, self._denom))))
         return _hash
 
     def copy(self):
@@ -316,24 +318,27 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         return cls(ring, numer, denom, normalize=True)
 
-    def evaluate(self, val):
-        coeff_dom  = self.ring.domain
+    def evaluate(f, val):
+        coeff_dom  = f.ring.domain
         var = coeff_dom.symbols[0]
 
-        ev_denom = self._denom(val)
+        ev_denom = f._denom(val)
         ev_numer = coeff_dom.zero
         for exp, coeff in f._numer.items():
             ev_numer += sp.exp(exp * val) * coeff(val)
 
-        if ev_denom == coeff_dom.zero:
-            if ev_numer == coeff_dom.zero:
-                new_numer = self.numer.diff(var)
-                new_denom = ev_denom.diff(var)
-                return self.new(new_numer, new_denom)(val)
+        if not ev_denom:
+            if not ev_numer:
+                # use rule of l'Hospital
+                new_numer = f.numer.diff(var)
+                gen = coeff_dom.gens[coeff_dom.symbols.index(var)]
+                new_denom = f.denom.diff(gen)
+                return (new_numer / new_denom)(val)
             else:
-                raise ValueError("Qpolys must not contain poles")
+                raise ValueError("QuasiPolynomials must not contain poles")
         else:
-            return ev_numer / ev_denom
+            res = ev_numer / ev_denom
+            return UnevaluatedExpr(res.as_expr())
 
     def __call__(self, val):
         return self.evaluate(val)
@@ -785,10 +790,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         This will take into account that we have q_gen = exp(c_gen)
         """
         P = f.ring.domain
-        idx = P.symbols.index(x)
+        x_gen = P.gens[P.symbols.index(x)]
 
         numer_dx = {}
-        x_gen = P.gens[idx]
         denom_dx = f.denom.diff(x_gen)
         for exp, coeff in f._numer.items():
             c_dx = coeff.diff(x_gen)
@@ -1494,7 +1498,7 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
     h_trial = sum(p_dict[k] * var**k for k in range(D))
 
     equations = []
-    q_derivs = [q.as_expr().subs(q.gen, sp.exp(var))]
+    q_derivs = [q]
     h_derivs = [h_trial]
     for root, multiplicity in roots.items():
         for j in range(multiplicity):
@@ -1503,7 +1507,7 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
                 h_derivs.append(h_derivs[j-1].diff(var))
 
             lhs = h_derivs[j].subs(var, root)
-            rhs = q_derivs[j].subs(var, root)
+            rhs = q_derivs[j](root)
             equations.append(lhs - rhs)
 
     solution = sp.solve(equations, p_dict, dict=True)
@@ -1512,3 +1516,19 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
 
     h = coeff_ring(h_trial.subs(solution[0]))
     return h
+
+
+# class UnevaluatedQuasipolynomial(Expr):
+#     """
+#     Quasipolynomial expression that is not evaluated unless released.
+#     """
+#
+#     def __new__(cls, arg):
+#         obj = Expr.__new__(cls, arg)
+#         return obj
+#
+#     def doit(self, **hints):
+#         if hints.get("deep", True):
+#             return self.args[0].doit(**hints)
+#         else:
+#             return self.args[0]
