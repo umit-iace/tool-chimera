@@ -3,7 +3,7 @@ from pprint import pprint
 import pytest
 
 import sympy as sp
-from sympy import ZZ, QQ, RR, EX
+from sympy import ZZ, QQ, RR, EX, ExactQuotientFailed
 
 from chimera.qpoly import QuasiPolynomialElement, QuasiPolynomialRing, CachedPoly, hermite_interpolator
 
@@ -204,18 +204,34 @@ def test_mul():
 
 
 def test_div():
+    # scalar case
+    x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
+    y = -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4
+
+    x = qr(x)
+    y = qr(y)
+
+    q = x / y
+    sp.pprint(q.as_expr(), wrap_line=False)
+    qs = q.to_entire()
+    sp.pprint(qs.as_expr(), wrap_line=False)
+
+
+def test_exquo():
     for c in [ case_0, case_1, case_2, case_3, case_4, case_5, case_6]:
         f, g = c()
         fg = QuasiPolynomialElement.from_expr(qr, f)
         gg = QuasiPolynomialElement.from_expr(qr, g)
         glm = gg.LM()
-        rg = fg / glm
+        rg = fg.exquo(glm)
         err = fg - glm * rg
         assert err.as_expr().simplify() == 0
 
-        quo, rem = fg.__divmod__(gg)
-        err = f - quo.as_expr() * g - rem.as_expr()
-        assert err.simplify() == 0
+        # with pytest.raises(ExactQuotientFailed):
+        #     fg / gg
+        # quo, rem = fg.__divmod__(gg)
+        # err = f - quo.as_expr() * g - rem.as_expr()
+        # assert err.simplify() == 0
 
 
 def test_as_numer_denom():

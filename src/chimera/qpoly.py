@@ -4,10 +4,10 @@ from operator import ge, gt, le, lt
 from typing import Any, Union, Dict
 
 import sympy as sp
-from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr, Poly
+from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr, Poly, ComplexRootOf
 from sympy.simplify.cse_main import Unevaluated
 from sympy.core.numbers import S
-from sympy.core.sympify import CantSympify
+from sympy.core.sympify import CantSympify, sympify
 from sympy.core.function import Application, AppliedUndef
 from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
@@ -318,7 +318,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         return cls(ring, numer, denom, normalize=True)
 
-    def evaluate(f, val):
+    def evaluate(f, val, evaluate:bool = True):
         coeff_dom  = f.ring.domain
         var = coeff_dom.symbols[0]
 
@@ -336,13 +336,15 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 return f.new(new_numer._numer, new_denom)(val)
             else:
                 raise ValueError("QuasiPolynomials must not contain poles")
-        else:
-            res = ev_numer / ev_denom
-            return res.as_expr()
-            return UnevaluatedExpr(res.as_expr())
 
-    def __call__(self, val):
-        return self.evaluate(val)
+        res = ev_numer / ev_denom
+        if evaluate:
+            return res.as_expr()
+        else:
+            return UnevaluatedQuasipolynomial(f, res, val)
+
+    def __call__(self, val, evaluate=True):
+        return self.evaluate(val, evaluate)
 
     def __pos__(self):
         return self
@@ -1497,17 +1499,22 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
     return h
 
 
-# class UnevaluatedQuasipolynomial(Expr):
-#     """
-#     Quasipolynomial expression that is not evaluated unless released.
-#     """
-#
-#     def __new__(cls, arg):
-#         obj = Expr.__new__(cls, arg)
-#         return obj
-#
-#     def doit(self, **hints):
-#         if hints.get("deep", True):
-#             return self.args[0].doit(**hints)
-#         else:
-#             return self.args[0]
+class UnevaluatedQuasipolynomial(Expr):
+    """
+    Quasipolynomial expression that is not evaluated unless released.
+    """
+    def __new__(cls, qp: QuasiPolynomialElement, val, res):
+        obj = Expr.__new__(cls, res.as_expr())
+        obj._qp = qp
+        obj._val = val
+        obj._res = res
+        return obj
+
+    def __str__(self):
+        return f"{self.__class__}({self._qp}, {self._val})"
+
+    def doit(self, **hints):
+        if hints.get("deep", True):
+            return self.args[0].doit(**hints)
+        else:
+            return self.args[0]
