@@ -1,3 +1,5 @@
+from pprint import pprint
+
 import pytest
 
 import sympy as sp
@@ -320,3 +322,16 @@ def test_DM():
     ])
     dm = m.to_DM(qr)
     print(dm)
+
+
+def test_to_entire():
+    exprs = (
+            sigma**sp.pi / s,
+            (sigma ** sp.pi + 7*s + 3) / (s**2 + 1*s + 5),
+    )
+    for expr in exprs:
+        sp.pprint(expr)
+        q = QuasiPolynomialElement.from_expr(qr, expr)
+        qs = q.to_entire()
+        sp.pprint(qs.as_expr(), wrap_line=False)
+        # assert qs.is_entire

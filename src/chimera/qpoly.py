@@ -4,7 +4,7 @@ from operator import ge, gt, le, lt
 from typing import Any, Union, Dict
 
 import sympy as sp
-from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr
+from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr, Poly
 from sympy.simplify.cse_main import Unevaluated
 from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify
@@ -338,6 +338,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 raise ValueError("QuasiPolynomials must not contain poles")
         else:
             res = ev_numer / ev_denom
+            return res.as_expr()
             return UnevaluatedExpr(res.as_expr())
 
     def __call__(self, val):
@@ -422,7 +423,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     def add_ground(f, g):
         P = f.ring.domain
-        if not P.is_element(g):
+        if not P.of_type(g):
             raise TypeError("add_ground only allowed for elements from coefficient ring")
 
         numer = dict(f._numer)
@@ -434,15 +435,16 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     def add(f, g):
         ring = f.ring
-        g = ring.convert(g)
+        P = ring.domain
 
+        if ring.domain.of_type(g):
+            return f.add_ground(g)
         if not f:
             return g
         if not g:
             return f
 
-        P = ring.domain
-
+        g = ring.convert(g)
         if f._denom == g._denom:
             # easy path
             numer = dict(f._numer)
@@ -487,14 +489,6 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def sub(f, g):
         return f.add(-g)
 
-    # def mul_ground(f, g):
-    #     g = f.ring.domain(g)
-    #     rd = {}
-    #     for exp, cff in f.items():
-    #         rd[exp] = cff * g
-    #     # gens = f.gens + tuple(g.free_symbols)
-    #     return QuasiPolynomialElement.from_dict(rd, f.ring)
-
     def mul(f, g):
         ring = f.ring
         g = ring.convert(g)
@@ -520,43 +514,6 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         denom = f._denom * g._denom
         return f.new(numer, denom, True)
-
-        if g == S.Zero:
-            return f.ring.zero
-        if not isinstance(g, QuasiPolynomialElement):
-            g = sp.sympify(g)
-            if f.gen not in g.as_expr().free_symbols:
-                return f.mul_ground(g)
-            g = f.ring(g)
-
-        r_dict = {}
-        for fd, fc in f.items():
-            for gd, gc in g.items():
-                if isinstance(fd, DomainElement):
-                    gd = fd.dom.convert(gd)
-                # except TypeError:
-                #     # help sympys domain system
-                #     fn, gn = f._unify_exponents(fd, gd)
-                rd = fd + gd
-
-                try:
-                    rc = fc * gc
-                except TypeError:
-                    # help sympys domain system
-                    fn, gn = f._unify_coeffs(fc, gc)
-                    rc = fn * gn
-                if rd in r_dict:
-                    r_dict[rd] = r_dict[rd] + rc
-                else:
-                    r_dict[rd] = rc
-        return QuasiPolynomialElement.from_dict(f.ring, r_dict)
-
-    # def div_ground(f, g):
-    #     g = sp.sympify(g)
-    #     rd = {}
-    #     for exp, cff in f.items():
-    #         rd[exp] = cff / g
-    #     return QuasiPolynomialElement.from_dict(f.ring, rd)
 
     def _qdiv(f, g):
         """
@@ -584,10 +541,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 break
 
             q_k = r.boundary_ratio(g, mode=mode)
-            # TODO: missing correction factor
+            q_k_star = q_k.to_entire()
 
-            r = r - q_k * g
-            q = q + q_k
+            r = r - q_k_star * g
+            q = q + q_k_star
 
         return q, r
 
@@ -615,7 +572,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return g.mul(fi)
 
     def _monom_div(f, g):
-        """ Divide the Quasipolynomial monoms """
+        """ Divide by a monomial """
         g_exp, g_coeff = list(g._numer.items())[0]
         g_den = g.denom
 
@@ -627,8 +584,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return f.new(numer, denom, True)
 
     def quo_monom(f, g):
-        if not g or len(g._numer) != 1:
+        if not g:
             raise ZeroDivisionError()
+        if len(g._numer) != 1:
+            raise ValueError(f"Expression '{g}' is not a monomial")
         if g.is_one:
             return f
         return f._monom_div(g)
@@ -654,6 +613,19 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         Return QuasiPolynomial with coefficient polynomials and their normalized common denominator
         """
         return self.numer, self.denom
+
+    @property
+    def is_entire(self):
+        # TODO
+        return NotImplemented
+
+    def to_entire(self):
+        P = self.ring.domain
+        dp = Poly.from_dict(self.denom.to_dict(), *P.symbols, domain=P.domain)
+        poles = dict(dp.all_roots(multiple=False))
+        h = hermite_interpolator(self.numer, poles)
+        new_numer = self.numer - h
+        return self.new(new_numer._numer, self.denom, normalize=False)
 
     @staticmethod
     def dict_to_expr(exp_coeff_map: dict, *gens: sp.Symbol) -> sp.Expr:
@@ -1487,6 +1459,8 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
     h:
         Hermite interpolation polynomial.
     """
+    assert q.denom.is_one
+
     ring = q.ring
     coeff_ring = ring.domain
     var = coeff_ring.symbols[0]
@@ -1500,6 +1474,7 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
     equations = []
     q_derivs = [q]
     h_derivs = [h_trial]
+    rhs_map = {}
     for root, multiplicity in roots.items():
         for j in range(multiplicity):
             if len(q_derivs) <= j:
@@ -1507,14 +1482,18 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
                 h_derivs.append(h_derivs[j-1].diff(var))
 
             lhs = h_derivs[j].subs(var, root)
-            rhs = q_derivs[j](root)
-            equations.append(lhs - rhs)
+
+            # prohibit the explicit extension of qpoly evaluations
+            rhs_val = UnevaluatedExpr(q_derivs[j](root))
+            rhs_dummy = sp.Dummy()
+            rhs_map[rhs_dummy] = rhs_val
+            equations.append(lhs - rhs_dummy)
 
     solution = sp.solve(equations, p_dict, dict=True)
     if not solution:
         raise ValueError("The Hermite interpolation system has no solution.")
 
-    h = coeff_ring(h_trial.subs(solution[0]))
+    h = coeff_ring(h_trial.subs(solution[0]).subs(rhs_map))
     return h
 
 
