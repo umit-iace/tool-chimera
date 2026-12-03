@@ -100,15 +100,7 @@ def case_7():
     return expr,
 
 
-def case_8():
-    # two whole funcs
-    s_0 = (sigma**sp.sqrt(2) - 1)/(s)
-    s_2 = (sigma**sp.sqrt(2) - sp.exp(2 * sp.sqrt(2)))/(s - 2)
 
-    print("Case 8:")
-    print(f"pole at 0: {s_0}")
-    print(f"pole at 2: {s_2}")
-    return s_0, s_2
 
 
 def test_normalize_denominator():
@@ -250,14 +242,28 @@ def test_diff():
 
 
 def test_call():
-    for c in [
-        # case_0, case_1, case_2, case_3, case_4, case_5, case_6,
-              case_8
-              ]:
-        for expr in c():
-            qp = QuasiPolynomialElement.from_expr(qr, expr)
-            r = qp(0)
-            r = qp(2)
+    # single denominator zero at 0
+    s_0 = (sigma ** sp.sqrt(2) - 1) / (s)
+    # single denominator zero at 2
+    s_2 = (sigma ** sp.sqrt(2) - sp.exp(2 * sp.sqrt(2))) / (s - 2)
+    # double denominator zero at 3
+    s_33 = (sigma ** sp.sqrt(2) - sp.exp(3 * sp.sqrt(2)))**2 / (s - 3)**2
+
+    cases = [(s_0, 0), (s_2, 2), (s_33, 3)]
+
+    for expr, pole in cases:
+        qp = QuasiPolynomialElement.from_expr(qr, expr)
+
+        # evaluate at some value
+        val = 12334
+        r = qp(val)
+        err = r - expr.subs(sigma, sp.exp(s)).subs(s, val)
+        assert err.simplify() == 0
+
+        # evaluate at denom zero
+        r = qp(pole)
+        err = r - expr.subs(sigma, sp.exp(s)).limit(s, pole)
+        assert err.simplify() == 0
 
 
 def test_cached_poly():

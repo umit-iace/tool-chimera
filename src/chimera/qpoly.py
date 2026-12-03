@@ -333,7 +333,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 new_numer = f.numer.diff(var)
                 gen = coeff_dom.gens[coeff_dom.symbols.index(var)]
                 new_denom = f.denom.diff(gen)
-                return (new_numer / new_denom)(val)
+                return f.new(new_numer._numer, new_denom)(val)
             else:
                 raise ValueError("QuasiPolynomials must not contain poles")
         else:
