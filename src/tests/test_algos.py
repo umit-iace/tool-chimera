@@ -119,7 +119,7 @@ def _run_reduction_test(case):
     # convert to domain system
     coeff_dom = sp.EX.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    m = DomainMatrix.from_list(m.tolist(), domain=qp_ring)
+    m = m.to_DM(qp_ring)
     show_matrix_degree(m)
     show_matrix_degrees(m)
 
@@ -135,9 +135,9 @@ def _run_reduction_test(case):
     print("Coupling matrix Q1:")
     sp.pprint(q1_mat)
     print("After preliminary trafo:")
-    q1_mat = DomainMatrix.from_Matrix(q1_mat).to_field()
+    q1_mat = q1_mat.to_DM().to_field()
     L, U, p = q1_mat[:, ::-1].lu()
-    P = DomainMatrix.from_Matrix(sp.eye(q1_mat.shape[0]).permuteFwd(p))
+    P = sp.eye(q1_mat.shape[0]).permuteFwd(p).to_DM(qp_ring)
     q1b = L.inv() * P * q1_mat
     sp.pprint(q1b.to_Matrix())
     m = L.inv() * P * m
@@ -417,8 +417,8 @@ def test_move_col_degrees_on_diagonal():
         res, r_mat = move_col_degrees_on_diagonal(_m, s, sigma)
         assert check_col_degrees_on_diagonal(res, s)
 
-    coeff_dom = sp.EX.frac_field(s)
+    coeff_dom = sp.EX.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
     for m in mats:
-        dm = DomainMatrix.from_list(m.tolist(), domain=qp_ring)
+        dm = m.to_DM(qp_ring)
         _run_test(dm)
