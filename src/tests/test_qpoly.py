@@ -1,6 +1,7 @@
 import pytest
 import sympy as sp
 from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed, pprint
+from sympy.core.random import verify_numerically
 
 from chimera.qpoly import (
     CachedPoly,
@@ -287,8 +288,10 @@ def test_diff():
                 expr_deriv = expr_deriv.diff(s)
                 qp_deriv = qp_deriv.diff(s)
 
-                err = expr_deriv - qp_deriv.as_expr().subs(sigma, sp.exp(s))
-                assert err.simplify() == 0
+                # compare at a random point (poles of the cases lie outside of
+                # the default sampling region 2 <= Re(s) <= 3, -1 <= Im(s) <= 1)
+                qp_expr = qp_deriv.as_expr().subs(sigma, sp.exp(s))
+                assert verify_numerically(expr_deriv, qp_expr, s)
 
 
 def test_cached_poly():

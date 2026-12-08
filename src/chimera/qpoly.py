@@ -907,17 +907,33 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         """Compute partial derivative w.r.t. ``x``.
 
         This will take into account that we have q_gen = exp(c_gen)
+
+        With g = gcd(d, d'), u = d / g and v = d' / g the quotient rule reads
+
+            (n / d)' = (n' u - n v) / (d u),
+
+        so for d = prod p_i^m_i the new denominator is prod p_i^(m_i + 1)
+        instead of d^2. If n / d is reduced, so is the result; only the gcd
+        of the denominator and its derivative is required.
         """
         P = f.ring.domain
         x_gen = P.gens[P.symbols.index(x)]
 
-        numer_dx = {}
-        denom_dx = f.denom.diff(x_gen)
-        for exp, coeff in f._numer.items():
-            c_dx = coeff.diff(x_gen)
-            numer_dx[exp] = (c_dx + coeff * exp) * f.denom - coeff * denom_dx
+        d = f.denom
+        d_dx = d.diff(x_gen)
+        if d_dx:
+            g = P.gcd(d, d_dx)
+            u, v = P.exquo(d, g), P.exquo(d_dx, g)
+        else:
+            u, v = P.one, P.zero
 
-        return f.new(numer_dx, f.denom**2, normalize=False)
+        numer_dx = {}
+        for exp, coeff in f._numer.items():
+            c_dx = (coeff.diff(x_gen) + coeff * exp) * u - coeff * v
+            if c_dx:
+                numer_dx[exp] = c_dx
+
+        return f.new(numer_dx, d * u, normalize=False)
 
     def boundary_ratio(f, g, *, mode: str):
         ring = f.ring
