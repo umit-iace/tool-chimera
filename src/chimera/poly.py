@@ -411,7 +411,6 @@ def column_reduced_form(
 
     Returns: Tuple(S, U)
     """
-    import numpy as np
     if mat.rank() < min(*mat.shape):
         raise ValueError("Provided matrix has no full generic rank")
 
@@ -430,8 +429,9 @@ def column_reduced_form(
         # sort into decreasing column degrees
         cds = get_leading_column_degrees(m, sym)
         if sorted(cds, reverse=True) != cds:
-            s_idxs = np.argsort(cds).tolist()[::-1]
-            cds = np.array(cds)[s_idxs].tolist()
+            # indices for decreasing degrees (same as np.argsort(cds)[::-1])
+            s_idxs = sorted(range(len(cds)), key=cds.__getitem__)[::-1]
+            cds = [cds[i] for i in s_idxs]
             perm = sp.combinatorics.Permutation(s_idxs)
             p = sp.PermutationMatrix(perm).as_explicit().T
             p = DomainMatrix.from_list(p.tolist(), m.domain)
