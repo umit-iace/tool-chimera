@@ -1,11 +1,15 @@
 from pprint import pprint
 
 import pytest
-
 import sympy as sp
-from sympy import ZZ, QQ, RR, EX, ExactQuotientFailed
+from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed
 
-from chimera.qpoly import QuasiPolynomialElement, QuasiPolynomialRing, CachedPoly, hermite_interpolator
+from chimera.qpoly import (
+    CachedPoly,
+    QuasiPolynomialElement,
+    QuasiPolynomialRing,
+    hermite_interpolator,
+)
 
 # generators
 sigma = sp.Symbol("sigma", positive=True)
@@ -342,12 +346,16 @@ def test_DM():
 
 def test_to_entire():
     exprs = (
-            sigma**sp.pi / s,
-            (sigma ** sp.pi + 7*s + 3) / (s**2 + 1*s + 5),
+        sigma**sp.pi / s,
+        (sigma**sp.pi + 7 * s + 3) / (s**2 + 1 * s + 5),
+        2 * s / s**3 * (3 * s + 4) * sigma**3 + 1 / (s**2 + 2) * sigma,
+        1 / s**4 * sigma ** sp.sqrt(3),
+        1 / (1 - s) ** 4 * sigma ** sp.sqrt(3),
+        2 * s / (3 * s**2 - 5 * s + 4) * sigma**3 + (s**4 + 1) / s**2 * (s**2 - 2) * sigma,
     )
     for expr in exprs:
         sp.pprint(expr)
         q = QuasiPolynomialElement.from_expr(qr, expr)
         qs = q.to_entire()
         sp.pprint(qs.as_expr(), wrap_line=False)
-        # assert qs.is_entire
+        assert qs.is_entire

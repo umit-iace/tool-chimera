@@ -1,20 +1,28 @@
 from collections import defaultdict
 from functools import reduce
 from operator import ge, gt, le, lt
-from typing import Any, Union, Dict
+from typing import Any, Dict, Union
 
 import sympy as sp
-from sympy import CoercionFailed, ExactQuotientFailed, PolynomialRing, UnevaluatedExpr, Expr, Poly, ComplexRootOf
-from sympy.simplify.cse_main import Unevaluated
+from sympy import (
+    CoercionFailed,
+    ComplexRootOf,
+    ExactQuotientFailed,
+    Expr,
+    Poly,
+    PolynomialRing,
+    UnevaluatedExpr,
+)
+from sympy.core.function import Application, AppliedUndef
 from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify, sympify
-from sympy.core.function import Application, AppliedUndef
 from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
 from sympy.polys.fields import FracElement
 from sympy.polys.orderings import lex
 from sympy.polys.rings import PolyElement, PolyRing
 from sympy.printing.defaults import DefaultPrinting
+from sympy.simplify.cse_main import Unevaluated
 
 __all__ = ["QPoly", "QuasiPolynomialElement", "QuasiPolynomialRing"]
 
@@ -27,7 +35,7 @@ class CachedPoly:
     poly might change.
     """
 
-    __slots__ = ('_poly', '_factors')
+    __slots__ = ('_poly', '_factors', "_roots")
 
     # Regular methods that mutate the underlying dict in place.
     _MUTATING_METHODS = frozenset({
@@ -41,21 +49,33 @@ class CachedPoly:
     def __init__(self, poly: PolyElement):
         self._poly = poly
         self._factors = None
+        self._roots = None
 
     def __hash__(self):
         return hash(self._poly)  # reuse PolyElement.__hash__
+
+    def __call__(self, *args, **kwargs):
+        return self._poly(*args, **kwargs)
 
     def __eq__(self, other):
         return self._poly == (other._poly if isinstance(other, CachedPoly) else other)
 
     def _invalidate(self):
         self._factors = None
+        self._roots = None
         self._poly._hash = None
 
     def factor_list(self):
         if self._factors is None:
             self._factors = self._poly.factor_list()  # -> ring.dmp_factor_list
         return self._factors
+    
+    def all_roots(self, multiple: bool = False):
+        if self._roots is None:
+            P = self._poly.ring
+            p = Poly.from_dict(self._poly.to_dict(), *P.symbols, domain=P.domain)
+            self._roots = dict(p.all_roots(multiple=multiple))
+        return self._roots
 
     def __getattr__(self, name):
         attr = getattr(self._poly, name)
@@ -76,23 +96,23 @@ class CachedPoly:
         del self._poly[k]
 
     def __iadd__(self, o):
-        self._invalidate();
-        self._poly += o;
+        self._invalidate()
+        self._poly += o
         return self
 
     def __isub__(self, o):
-        self._invalidate();
-        self._poly -= o;
+        self._invalidate()
+        self._poly -= o
         return self
 
     def __imul__(self, o):
-        self._invalidate();
-        self._poly *= o;
+        self._invalidate()
+        self._poly *= o
         return self
 
     def __ipow__(self, o):
-        self._invalidate();
-        self._poly **= o;
+        self._invalidate()
+        self._poly **= o
         return self
 
 
@@ -106,6 +126,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         "_hash",
         "_degmin",
         "_degmax",
+        "_poles",
     )
 
     is_Poly = False
@@ -143,6 +164,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         self._hash = None
         self._degmin = None
         self._degmax = None
+        self._poles = None
 
     def new(self, numer, denom=None, normalize=True):
         """Create a new quasi polynomial element in the same ring."""
@@ -246,6 +268,14 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def denom(self):
         """ Return the denominator polynomial. """
         return self._denom
+    
+    @property
+    def poles(self):
+        if self._poles is None:
+            P = self._denom.ring
+            p = Poly.from_dict(self._denom.to_dict(), *P.symbols, domain=P.domain)
+            self._poles = dict(p.all_roots(multiple=False))
+        return self._poles
 
     @property
     def is_monomial(self):
@@ -618,14 +648,27 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     @property
     def is_entire(self):
-        # TODO
-        return NotImplemented
+        return self._check_for_singularities()
+    
+    def _check_for_singularities(self, tol=1e-6):
+        var = self.ring.domain.symbols[0]
+        numer_derivs = [self.numer]
+        for p, m in self.poles.items():
+            for k in range(m):
+                if k == len(numer_derivs):
+                    numer_derivs.append(numer_derivs[-1].diff(var))
+                expr = numer_derivs[k](p)
+                res = abs(expr.doit().evalf())
+                if res > tol:
+                    return False
+        else:
+            return True
 
     def to_entire(self):
-        P = self.ring.domain
-        dp = Poly.from_dict(self.denom.to_dict(), *P.symbols, domain=P.domain)
-        poles = dict(dp.all_roots(multiple=False))
-        h = hermite_interpolator(self.numer, poles)
+        if self.is_entire:
+            return self
+
+        h = hermite_interpolator(self.numer, self.poles)
         new_numer = self.numer - h
         return self.new(new_numer._numer, self.denom, normalize=False)
 
