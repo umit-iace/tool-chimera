@@ -3,15 +3,15 @@ Custom algorithms for the project
 """
 
 import logging
-from typing import Any, Tuple, Union
+from functools import reduce
+from typing import Any, Union
 
 import sympy as sp
-from sympy import Basic, Expr, Float, Integer, Rational, Symbol
 from sympy.polys.matrices import DomainMatrix
 from sympy.polys.matrices.domainscalar import DomainScalar
 
 from .poly import column_reduced_form, echelon_form
-from .qpoly import QPoly, QuasiPolynomialElement
+from .qpoly import QPoly, QuasiPolynomialElement, hermite_interpolants
 from .utils import (
     factor_diag_post,
     get_lccm,
@@ -23,9 +23,6 @@ from .utils import (
 
 __all__ = [
     "qplde",
-    "make_entire",
-    "qpld_single",
-    "qplde_single",
     "eliminate_delays",
     "canonical_form",
     "reduce_matrix_shifts",
@@ -362,10 +359,6 @@ def qplde(mat: sp.Matrix, row: int, c_gen: sp.Symbol) -> tuple[sp.Matrix, sp.Mat
     Returns:
         Tuple (q,r) of quotient quasipolynomial and remainder vectors.
     """
-    # for elem in mat.iter_values():
-    # assert isinstance(elem, QPoly)
-    # assert elem.gen == mat[0, 0].gen
-
     x = mat[row, :row].transpose()
     y = DomainMatrix.from_list([mat.diagonal()[:row]], mat.domain).transpose()
     logger.debug(
@@ -427,8 +420,8 @@ def qplde(mat: sp.Matrix, row: int, c_gen: sp.Symbol) -> tuple[sp.Matrix, sp.Mat
         c_mat = DomainMatrix(cl, (row, row), mat.domain)
 
         q_num, den = solve_eq_system(a_mat, b_vec)
-
         q_e, _ = make_entire_vec(q_num, den)
+
         q_e = rej_mat * q_e
         rem = rem - c_mat * q_e
         quo = quo + q_e
@@ -467,160 +460,58 @@ def solve_eq_system(
 def make_entire_vec(
     num_vec: DomainMatrix,
     den: QuasiPolynomialElement,
-) -> Tuple[DomainMatrix, DomainMatrix]:
+) -> tuple[DomainMatrix, DomainMatrix]:
+    """
+    Split the vector num_vec / den into an entire part and a correction.
+
+    All entries q_i = num_i / den are written over one common denominator D,
+    hence their Hermite interpolants h_i (see
+    :func:`~chimera.qpoly.hermite_interpolants`) share the reductions
+    exp(tau*s) mod D, which are computed only once per delay.
+
+    Args:
+        num_vec: Column vector of quasipolynomial numerators.
+        den: Common divisor, must be a monomial c(s) * sigma**tau_0.
+
+    Returns:
+        Tuple (e_vec, p_vec) with entire e_i = q_i - p_i and the corrections
+        p_i = h_i / D.
+    """
     assert den.is_monomial
-    den_coeff = den.LC()
+    (tau_0, c_num), = den._numer.items()
+    c_den = den._denom
+    P = num_vec.domain.domain
 
-    # convert to ring and factorise the denominator,
-    # extract leading coefficient for normalisation
-    den_polyelem = den_coeff.numer.exquo(den_coeff.denom)
-    den_poly = sp.Poly(
-        den_polyelem.to_dense(),
-        gens=den_polyelem.ring.symbols,
-        domain=den_polyelem.ring.domain,
-    )
-    den_poly_lc = den_poly.LC()
-    rts = sp.roots(den_poly, den_poly.gen)
+    # q_i = num_i * c_den * sigma**(-tau_0) / (num_i.denom * c_num), unnormalised
+    numers = []
+    denoms = []
+    for num in num_vec.flat():
+        numers.append({tau - tau_0: coeff * c_den for tau, coeff in num._numer.items()})
+        denoms.append(num._denom * c_num)
 
-    # divide num vector by den
-    num_vec_n = num_vec.applyfunc(lambda e: e.quo_monom(den))
+    # common denominator D
+    d = reduce(P.lcm, denoms, P.one)
+    numers = [
+        {tau: coeff * P.exquo(d, d_i) for tau, coeff in numer.items()}
+        for numer, d_i in zip(numers, denoms)
+    ]
+
+    # Hermite interpolants of all entries at once
+    hs = hermite_interpolants(numers, d)
 
     e_vec = []
     p_vec = []
-    for e_rat in num_vec_n.flat():
-        # start without denominator and iteratively add zeroes
-        e_ent, p = _entire_term(e_rat, den_poly.gen, rts)
-        e_vec.append([e_ent])
-        p_vec.append([p])
+    for numer, h in zip(numers, hs):
+        corr = den.new({0: h}, d, normalize=True)
+        e_numer = dict(numer)
+        e_numer[0] = e_numer.get(0, P.zero) - h
+        e_vec.append([den.new(e_numer, d, normalize=True)])
+        p_vec.append([corr])
 
     e_vec = DomainMatrix(e_vec, num_vec.shape, num_vec.domain)
-    p_vec = DomainMatrix(p_vec, num_vec.shape, num_vec.domain.domain)
+    p_vec = DomainMatrix(p_vec, num_vec.shape, num_vec.domain)
 
     return e_vec, p_vec
-
-
-def _entire_term(
-    q: QuasiPolynomialElement,
-    rat_sym: Symbol,
-    rts: dict[Expr, int],
-    gen_expr: sp.Expr = None,
-) -> tuple[QuasiPolynomialElement, QuasiPolynomialElement]:
-    if gen_expr is None:
-        gen_expr = sp.exp(rat_sym)
-    if rat_sym not in gen_expr.free_symbols:
-        raise ValueError(
-            "The expression to substitute for the GenPoly generator must "
-            "contain the free variable of the rational coefficients."
-        )
-
-    qe = q.copy()
-    for r, m in rts.items():
-        logger.debug(f"Lifting root at {rat_sym}={r} with multiplicity {m}")
-
-        # compute derivatives
-        qe_k_ds = [qe]
-        for i in range(1, m):
-            qe_k_ds.append(qe_k_ds[-1].diff(rat_sym))
-
-        # compute the limit at s = r
-        terms = []
-        for i in range(m):
-            num, den =  qe_k_ds[i].as_numer_denom()
-            s_num = num.as_expr().subs(q.gen, gen_expr).subs(rat_sym, r)
-            s_den = den.as_expr().subs(rat_sym, r)
-            if s_den == 0:
-                qe_k_at_r = s_num
-                offset = 1
-            else:
-                qe_k_at_r = s_num / s_den
-                offset = 0
-            term = qe_k_at_r * (rat_sym - r) ** (i-offset) / sp.factorial(i)
-            terms.append(term)
-        qe_at_r = sum(terms)
-
-        # include multiple roots in one step
-        qe = (qe - qe_at_r) / (rat_sym - r) ** m
-
-    # extract correction term
-    p = qe.coeff(0)
-    return qe, p
-
-
-def qplde_single(x, y, c_gen):
-    q, r = qpld_single(x, y)
-    if q.is_zero:
-        return q, r
-    qe, p = make_entire(q, c_gen)
-    re = r - p * y
-    return qe, re
-
-
-def qpld_single(
-    x: Union[QPoly],
-    y: Union[QPoly],
-    verbose: bool = False,
-) -> tuple[QPoly, QPoly]:
-    """
-    Perform quasipolynomial long division
-
-    This function will compute quasipolynomials  q and r,
-    such that x = qy +r with deg(r) < deg(y).
-
-    Note:
-        No care is taken of the coefficients and it is assumed that they
-        support division.
-
-    Args:
-        x (QPoly): Expression to be divided
-        y (QPoly): Expression to divide by
-        verbose (bool): If True, be verbose about what steps are taken
-
-    Returns:
-        Tuple (q,r) of quotient quasipolynomial and remainder.
-    """
-    if not isinstance(x, QPoly) or not isinstance(y, QPoly):
-        raise ValueError("Only arguments of type QPoly supported")
-    assert x.gen == y.gen
-    assert y != 0
-
-    y_dmax = y.degmax()
-    y_dmin = y.degmin()
-
-    q = QPoly(0, x.gen)
-    r = x
-    while True:
-        r_dmax = r.degmax()
-        r_dmin = r.degmin()
-
-        degmax_correct = sp.assumptions.ask(r_dmax <= y_dmax)
-        degmin_correct = sp.assumptions.ask(r_dmin >= y_dmin)
-
-        if degmax_correct is None or degmin_correct is None:
-            raise ValueError(
-                "Degree order cannot be decided. Make sure that"
-                "the given expressions exponents to not contain"
-                "any symbols."
-            )
-
-        if verbose:
-            print()
-            print(f"Current pred degree: {r_dmax} < {y_dmax}? {degmax_correct}")
-            print(f"Current delay degree: {r_dmin} > {y_dmin}? {degmin_correct}")
-
-        if not degmax_correct:
-            # reduce predictions
-            q_kd = {(r_dmax - y_dmax): r.LC() / y.LC()}
-        elif not degmin_correct:
-            # reduce delays
-            q_kd = {(r_dmin - y_dmin): r.TC() / y.TC()}
-        else:
-            break
-        q_k = QPoly.from_dict(q_kd, y.gen)
-
-        r = r - q_k * y
-        q += q_k
-
-    return q, r
 
 
 def get_column_reduction_transform(mat, col, p_gen, q_gen=None):
@@ -643,7 +534,7 @@ def get_column_reduction_transform(mat, col, p_gen, q_gen=None):
 
 def reduce_matrix_shifts(
     mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol, check_cform=True,
-) -> Tuple[sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix]:
     if check_cform:
         check_canonical_form(mat, p_gen, q_gen)
 
@@ -683,7 +574,7 @@ def reduce_matrix_shifts(
 
 def canonical_form(
     mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol
-) -> Tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
     """
     Apply row and colum permutations to bring mat into canonical form
 
@@ -700,7 +591,7 @@ def canonical_form(
 
 def sort_shift_intervals(
     mat: sp.Matrix, q_gen: sp.Symbol
-) -> Tuple[sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Compute a permutation that sorts the leading row degrees w.r.t shifts ascendingly
     """
@@ -726,7 +617,7 @@ def move_col_degrees_on_diagonal(
     mat: DomainMatrix,
     p_gen: sp.Symbol,
     q_gen: sp.Symbol,
-) -> Tuple[sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Compute a permutation that moves the highest derivatives from each column on the main diagonal
     """
@@ -873,7 +764,7 @@ def check_col_degrees_on_diagonal(
 
 def eliminate_delays_ur_post(
     mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol
-) -> Tuple[sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Eliminate all delays right of the main diagonal
     """
@@ -891,7 +782,7 @@ def eliminate_delays_ur_post(
 
 def eliminate_delays(
     h_mat: sp.Matrix, del_mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol
-) -> Tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
+) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
     """
     Compute transformation that will eliminate all delays in a given system
 

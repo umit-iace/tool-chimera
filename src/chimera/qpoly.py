@@ -754,25 +754,13 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
             h = sum_tau (n_tau * r_tau) mod denom,   r_tau := exp(tau*s) mod denom,
 
-        where r_tau is computed by :func:`exp_mod` (exact for the factor s^a of
+        where r_tau is computed by :class:`ExpMod` (exact for the factor s^a of
         denom, opaque :class:`ExpModCoefficient` atoms for the rest).
 
         Returns:
             Hermite interpolation polynomial (element of the coefficient ring).
         """
-        P = self.ring.domain
-        d = self._denom
-        if d.degree() <= 0:
-            return P.zero
-        d = d.monic()
-
-        h = P.zero
-        for tau, n_tau in self._numer.items():
-            if sympify(tau).is_zero:
-                h += n_tau.rem(d)
-            else:
-                h += (n_tau * exp_mod(tau, d)).rem(d)
-        return h
+        return hermite_interpolants([self._numer], self._denom)[0]
 
     @staticmethod
     def dict_to_expr(exp_coeff_map: dict, *gens: sp.Symbol) -> sp.Expr:
@@ -1714,10 +1702,10 @@ def chop_poly(p, tol):
     return ring.from_dict(d)
 
 
-def exp_mod(tau, d: PolyElement) -> PolyElement:
+class ExpMod:
     """
-    Return r = exp(tau*s) mod d, i.e. the Hermite interpolant of exp(tau*s) at
-    the roots of the monic polynomial d.
+    Reduction r_tau = exp(tau*s) mod d for a fixed monic polynomial d, i.e. the
+    Hermite interpolant of exp(tau*s) at the roots of d.
 
     With d = s^a * e, gcd(s^a, e) = 1:
 
@@ -1725,42 +1713,104 @@ def exp_mod(tau, d: PolyElement) -> PolyElement:
     - mod e    : sum_k E_k s^k with opaque atoms E_k = [exp(tau*C_e)]_{k,0},
                  C_e being the companion matrix of e,
 
-    combined by the Chinese remainder theorem.
+    combined by the Chinese remainder theorem. Everything depending on d only
+    (splitting, coefficients of e, CRT inverse) is computed once, the results
+    are cached per delay.
+    """
+
+    def __init__(self, d: PolyElement):
+        P = self.ring = d.ring
+        K = P.domain
+        s = P.gens[0]
+        self.d = d = d.monic()
+
+        # split off s^a
+        self.a = a = min(m[0] for m in d.monoms())
+        e = d.exquo(s**a) if a else d
+        self.e = e = e.monic()
+
+        e_terms = {m[0]: c for m, c in e.terms()}
+        self.e_coeffs = tuple(
+            K.to_sympy(e_terms.get(k, K.zero)) for k in range(e.degree(), -1, -1)
+        )
+
+        # CRT inverse of s^a modulo e: u * s^a + _ * e = g, g constant
+        self.s_a = s**a
+        if a and e.degree() > 0:
+            u, _, g = self.s_a.gcdex(e)
+            self.u = u.quo_ground(g.LC)
+
+        self._cache = {}
+
+    def __call__(self, tau) -> PolyElement:
+        tau = sympify(tau)
+        r = self._cache.get(tau)
+        if r is None:
+            r = self._cache[tau] = self._compute(tau)
+        return r
+
+    def _compute(self, tau) -> PolyElement:
+        P = self.ring
+        K = P.domain
+        s = P.gens[0]
+
+        if tau.is_zero:
+            return P.one
+
+        # exact Taylor part
+        taylor = P.zero
+        for k in range(self.a):
+            taylor += K.from_sympy(tau**k / sp.factorial(k)) * s**k
+
+        if self.e.degree() <= 0:
+            return taylor
+
+        # opaque part
+        var = P.symbols[0]
+        r_e = P.zero
+        for k in range(self.e.degree()):
+            r_e += K.from_sympy(ExpModCoefficient(tau, self.e_coeffs, k, var)) * s**k
+
+        if not self.a:
+            return r_e
+
+        # CRT: r = T + s^a * ((r_e - T) * (s^a)^{-1} mod e)
+        return taylor + self.s_a * ((r_e - taylor) * self.u).rem(self.e)
+
+
+def hermite_interpolants(numers: list, d: PolyElement) -> list:
+    """
+    Hermite interpolants of several quasipolynomial numerators sharing the
+    denominator d.
+
+    For each numerator n = sum_tau n_tau(s) exp(tau*s) (given as dict
+    {tau: n_tau}) the unique polynomial h with deg(h) < deg(d) and
+    (n - h) / d entire is computed as
+
+        h = (sum_tau n_tau * r_tau) mod d,   r_tau = exp(tau*s) mod d.
+
+    The reductions r_tau (and their opaque atoms) depend on d and tau only and
+    are therefore shared by all numerators.
+
+    Args:
+        numers: List of dicts {tau: coefficient polynomial}.
+        d: Common denominator (element of the coefficient ring).
+
+    Returns:
+        List of interpolation polynomials (elements of the coefficient ring).
     """
     P = d.ring
-    K = P.domain
-    s = P.gens[0]
-    tau = sympify(tau)
+    if d.degree() <= 0:
+        return [P.zero for _ in numers]
 
-    # split off s^a
-    a = min(m[0] for m in d.monoms())
-    e = d.exquo(s**a) if a else d
-
-    # exact Taylor part
-    taylor = P.zero
-    for k in range(a):
-        taylor += K.from_sympy(tau**k / sp.factorial(k)) * s**k
-
-    if e.degree() <= 0:
-        return taylor
-
-    # opaque part
-    var = P.symbols[0]
-    e = e.monic()
-    e_terms = {m[0]: c for m, c in e.terms()}
-    e_coeffs = tuple(K.to_sympy(e_terms.get(k, K.zero)) for k in range(e.degree(), -1, -1))
-    r_e = P.zero
-    for k in range(e.degree()):
-        r_e += K.from_sympy(ExpModCoefficient(tau, e_coeffs, k, var)) * s**k
-
-    if not a:
-        return r_e
-
-    # CRT: r = T + s^a * ((r_e - T) * (s^a)^{-1} mod e)
-    s_a = s**a
-    u, _, g = s_a.gcdex(e)  # u * s^a + _ * e = g, g constant since gcd = 1
-    u = u.quo_ground(g.LC)
-    return taylor + s_a * ((r_e - taylor) * u).rem(e)
+    exp_mod = ExpMod(d)
+    hs = []
+    for numer in numers:
+        h = P.zero
+        for tau, n_tau in numer.items():
+            h += n_tau * exp_mod(tau)
+        hs.append(h.rem(exp_mod.d))
+    return hs
 
 
 @lru_cache(maxsize=1024)

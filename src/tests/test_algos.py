@@ -9,13 +9,14 @@ from sympy.polys.matrices import DomainMatrix
 from chimera.algos import (
     canonical_form,
     check_col_degrees_on_diagonal,
+    make_entire_vec,
     move_col_degrees_on_diagonal,
     qplde,
     reduce_matrix_shifts,
     solve_eq_system,
 )
 from chimera.poly import random_col_reduced_mat
-from chimera.qpoly import QuasiPolynomialRing
+from chimera.qpoly import ExpModCoefficient, QuasiPolynomialRing
 from chimera.utils import (
     get_lccm,
     get_matrix_terms,
@@ -35,10 +36,6 @@ def test_qplde():
     # scalar case
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
     y = -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4
-
-    if 0:
-        x = s * sigma ** sp.sqrt(5) + 1,
-        y = (s ** 2 - 2) * sigma ** sp.sqrt(3) + 4,
 
     # convert to domain system
     coeff_dom = sp.EX.poly_ring(s)
@@ -288,7 +285,7 @@ def test_reduce_matrix_shifts_2x2():
             [-sqrt(5), -sp.Integer(3)],
         )
         cs.append(case)
-    if 0:
+    if 1:
         # pathological case: Due to the nearly similar predictions,
         # this will need several internal steps to reduce one entry
         # with sympys current derivative computation speed, this takes quite long.
@@ -312,7 +309,7 @@ def test_reduce_matrix_shifts_2x2():
         _run_reduction_test(c)
 
 
-@pytest.mark.skip("Extensive Benchmark, takes quite long")
+# @pytest.mark.skip("Extensive Benchmark, takes quite long")
 def test_reduce_matrix_shifts_3x2():
     print("3 x 2 cases:")
     cs = []
