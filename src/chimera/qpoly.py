@@ -19,7 +19,7 @@ from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
 from sympy.polys.fields import FracElement
 from sympy.polys.orderings import lex
-from sympy.polys.polyerrors import DomainError, PolynomialError
+from sympy.polys.polyerrors import DomainError, PolynomialError, UnificationFailed
 from sympy.polys.rings import PolyElement, PolyRing
 from sympy.printing.defaults import DefaultPrinting
 
@@ -860,12 +860,12 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def LT(self):
         """ Return the leading term """
         dm = self.degmax()
-        return self.new({dm: self.coeff_fraction(dm)})
+        return self.new({dm: self._numer[dm]}, self._denom)
 
     def TT(self):
         """ Return the trailing term """
         dm = self.degmin()
-        return self.new({dm: self.coeff_fraction(dm)})
+        return self.new({dm: self._numer[dm]}, self._denom)
 
     def LM(self):
         """ Return the leading monom """
@@ -1089,11 +1089,34 @@ class QuasiPolynomialRing(Ring):
     dtype = QuasiPolynomialElement
 
     def __init__(self, coefficient_ring, shift_symbol, order=lex):
-        self.domain = coefficient_ring
-        self.dom = coefficient_ring.domain
+        # Note: sympy's Domain.unify_composite constructs unified domains as
+        # cls(K0.dom.unify(K1.dom), symbols, order). Hence ``dom`` is the
+        # coefficient ring (as for PolynomialRing) and ``shift_symbol`` may
+        # also be given as a tuple of symbols.
+        if isinstance(shift_symbol, (tuple, list)):
+            symbols = tuple(shift_symbol)
+        else:
+            symbols = (shift_symbol,)
+        if len(symbols) != 1 or not getattr(coefficient_ring, "symbols", ()):
+            raise UnificationFailed(
+                f"Cannot construct a quasipolynomial ring in {symbols} "
+                f"over {coefficient_ring}, a polynomial coefficient ring and "
+                f"a single shift symbol are required."
+            )
 
-        self.symbols = (shift_symbol,)
+        self.domain = self.dom = coefficient_ring
+        self.symbols = symbols
         self.order = sp.polys.orderings.monomial_key(order)
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, QuasiPolynomialRing)
+            and self.domain == other.domain
+            and self.symbols == other.symbols
+        )
+
+    def __hash__(self):
+        return hash((self.__class__.__name__, self.domain, self.symbols))
 
     def __str__(self):
         return str(self.domain) + "{" + ",".join(map(str, self.symbols)) + "}"
@@ -1153,8 +1176,22 @@ class QuasiPolynomialRing(Ring):
         """Convert a Python `int` object to `dtype`. """
         return K1(K1.domain.convert(a, K0))
 
+    def from_QQ(K1, a, K0):
+        """Convert a rational number to `dtype`. """
+        return K1.ground_new(K1.domain.convert(a, K0))
+
+    def from_PolynomialRing(K1, a, K0):
+        """Convert a polynomial (coefficient of sigma**0) to `dtype`. """
+        return K1.ground_new(K1.domain.convert(a, K0))
+
+    def from_QuasiPolynomialRing(K1, a, K0):
+        """Convert an element of a quasipolynomial ring (used by unify). """
+        if K1 == K0:
+            return a
+        return K1.from_sympy(K0.to_sympy(a))
+
     def to_domain(self):
-        return QuasiPolynomialRing(self, self.symbols)
+        return self
 
     def to_sympy(self, a):
         return a.as_expr()
