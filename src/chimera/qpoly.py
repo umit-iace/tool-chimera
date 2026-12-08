@@ -535,14 +535,11 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         for f_exp, f_coeff in f._numer.items():
             for g_exp, g_coeff in g._numer.items():
                 exp = f_exp + g_exp
-                coeff = f_coeff * g_coeff
 
-                coeff_new = numer.get(exp, P.zero) + coeff
+                # accumulate all contributions to the same exponent
+                coeff_new = numer.get(exp, P.zero) + f_coeff * g_coeff
                 if coeff_new:
-                    if coeff_new not in numer:
-                        numer[exp] = coeff_new
-                    else:
-                        numer[exp] += coeff_new
+                    numer[exp] = coeff_new
                 else:
                     numer.pop(exp, None)
 

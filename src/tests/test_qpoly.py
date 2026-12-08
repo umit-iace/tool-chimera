@@ -205,6 +205,41 @@ def test_mul():
         assert err.simplify() == 0
 
 
+@pytest.mark.parametrize("f, g", [
+    # exponent 1 is hit twice, exponent 2 three times
+    (1 + sigma + sigma**2, 1 + sigma + sigma**2),
+    # polynomial coefficients accumulating on the same exponent
+    (s + (s**2 + 1) * sigma, 2 * s + 3 * s * sigma + sigma**2),
+    # incommensurate exponents whose sums coincide: sqrt(2) + (1 - sqrt(2)) = 1
+    (sigma**sp.sqrt(2) + sigma, sigma ** (1 - sp.sqrt(2)) + 1),
+    # contributions that cancel: (1 + sigma)(1 - sigma) = 1 - sigma**2
+    (1 + sigma, 1 - sigma),
+    # rational coefficients (common denominator) on coinciding exponents
+    (s / (s + 1) * sigma + 1, sigma + s / (s + 1)),
+])
+def test_mul_coinciding_exponents(f, g):
+    """
+    Several products f_i * g_j contributing to the same exponent must be
+    summed exactly once; cancelled exponents must vanish.
+    """
+    fq = QuasiPolynomialElement.from_expr(qr, f)
+    gq = QuasiPolynomialElement.from_expr(qr, g)
+    f_numer, g_numer = dict(fq._numer), dict(gq._numer)
+
+    rq = fq * gq
+
+    # exact comparison with the expanded product
+    expected = QuasiPolynomialElement.from_expr(qr, sp.expand(f * g))
+    assert rq == expected
+    assert sp.cancel(rq.as_expr() - f * g) == 0
+
+    # no zero coefficients are stored
+    assert all(rq._numer.values())
+
+    # operands are not modified
+    assert fq._numer == f_numer and gq._numer == g_numer
+
+
 def test_div():
     # scalar case (div ground)
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
