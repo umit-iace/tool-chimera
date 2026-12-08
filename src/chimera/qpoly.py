@@ -1,28 +1,27 @@
 from collections import defaultdict
-from functools import reduce
+from functools import lru_cache, reduce
 from operator import ge, gt, le, lt
 from typing import Any, Dict, Union
 
+import mpmath as mp
 import sympy as sp
 from sympy import (
+    AtomicExpr,
     CoercionFailed,
-    ComplexRootOf,
     ExactQuotientFailed,
     Expr,
     Poly,
     PolynomialRing,
-    UnevaluatedExpr,
 )
-from sympy.core.function import Application, AppliedUndef
 from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify, sympify
 from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
 from sympy.polys.fields import FracElement
 from sympy.polys.orderings import lex
+from sympy.polys.polyerrors import DomainError, PolynomialError
 from sympy.polys.rings import PolyElement, PolyRing
 from sympy.printing.defaults import DefaultPrinting
-from sympy.simplify.cse_main import Unevaluated
 
 __all__ = ["QPoly", "QuasiPolynomialElement", "QuasiPolynomialRing"]
 
@@ -350,34 +349,6 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         return cls(ring, numer, denom, normalize=True)
 
-    def evaluate(f, val, evaluate:bool = True):
-        coeff_dom  = f.ring.domain
-        var = coeff_dom.symbols[0]
-
-        ev_denom = f._denom(val)
-        ev_numer = coeff_dom.zero
-        for exp, coeff in f._numer.items():
-            ev_numer += sp.exp(exp * val) * coeff(val)
-
-        if not ev_denom:
-            if not ev_numer:
-                # use rule of l'Hospital
-                new_numer = f.numer.diff(var)
-                gen = coeff_dom.gens[coeff_dom.symbols.index(var)]
-                new_denom = f.denom.diff(gen)
-                return f.new(new_numer._numer, new_denom)(val)
-            else:
-                raise ValueError("QuasiPolynomials must not contain poles")
-
-        res = ev_numer / ev_denom
-        if evaluate:
-            return res.as_expr()
-        else:
-            return UnevaluatedQuasipolynomial(f, val, res)
-
-    def __call__(self, val, evaluate=True):
-        return self.evaluate(val, evaluate)
-
     def __pos__(self):
         return self
 
@@ -704,13 +675,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             prec = mp.mp.prec
 
             def to_mp(x):
-                x = sp.sympify(x)
-                # strip wrappers (e.g. from hermite_interpolator) that block evalf
-                ues = x.atoms(UnevaluatedExpr)
-                while ues:
-                    x = x.xreplace({u: u.args[0] for u in ues})
-                    ues = x.atoms(UnevaluatedExpr)
-                return mp.mpmathify(x._to_mpmath(prec))
+                return mp.mpmathify(sp.sympify(x)._to_mpmath(prec))
 
             # lazily converted numerator: list of (tau, dense coeffs low->high)
             terms = None
@@ -767,11 +732,47 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if self.is_entire:
             return self, self.ring.zero
 
-        h = hermite_interpolator(self.numer, self.poles)
+        h = self.hermite_interpolator()
         corr = self.new({0: h}, self.denom, normalize=False)
         entire = self - corr
 
         return entire, corr
+
+    def hermite_interpolator(self) -> PolyElement:
+        """
+        Construct the unique polynomial h with deg(h) < D = deg(denom) such that
+
+            h^(j)(lambda_i) = numer^(j)(lambda_i),  j = 0, ..., m_i - 1,
+
+        for all roots lambda_i of the denominator with multiplicity m_i, i.e.
+        (numer - h) / denom is entire.
+
+        No roots are computed and no linear system is solved. Hermite
+        interpolation at the roots of denom is the reduction modulo denom,
+        extended to entire functions. It is compatible with sums and products,
+        hence
+
+            h = sum_tau (n_tau * r_tau) mod denom,   r_tau := exp(tau*s) mod denom,
+
+        where r_tau is computed by :func:`exp_mod` (exact for the factor s^a of
+        denom, opaque :class:`ExpModCoefficient` atoms for the rest).
+
+        Returns:
+            Hermite interpolation polynomial (element of the coefficient ring).
+        """
+        P = self.ring.domain
+        d = self._denom
+        if d.degree() <= 0:
+            return P.zero
+        d = d.monic()
+
+        h = P.zero
+        for tau, n_tau in self._numer.items():
+            if sympify(tau).is_zero:
+                h += n_tau.rem(d)
+            else:
+                h += (n_tau * exp_mod(tau, d)).rem(d)
+        return h
 
     @staticmethod
     def dict_to_expr(exp_coeff_map: dict, *gens: sp.Symbol) -> sp.Expr:
@@ -952,11 +953,18 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if not numer:
             return {}, P.one
 
-        gcd = denom
-        for coeff in numer.values():
-            gcd = P.gcd(gcd, coeff)
-            if gcd == P.one:
-                break
+        gcd = None
+        if denom.degree() > 0 and QuasiPolynomialElement._has_opaque_atoms(P, numer.values()):
+            # the generic gcd (subresultants over EX) suffers from expression
+            # swell for coefficients containing opaque atoms
+            gcd = QuasiPolynomialElement._gcd_by_trial_division(P, list(numer.values()), denom)
+
+        if gcd is None:
+            gcd = denom
+            for coeff in numer.values():
+                gcd = P.gcd(gcd, coeff)
+                if gcd == P.one:
+                    break
 
         if gcd != P.one:
             denom = P.exquo(denom, gcd)
@@ -966,6 +974,73 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             }
 
         return QuasiPolynomialElement.normalize_denominator(P, numer, denom)
+
+    @staticmethod
+    def _has_opaque_atoms(poly_ring, polys) -> bool:
+        """
+        Check if any coefficient contains opaque
+        :class:`ExpModCoefficient` values.
+        """
+        K = poly_ring.domain
+        if not K.is_EX:
+            return False
+        for p in polys:
+            for c in p.values():
+                if K.to_sympy(c).has(ExpModCoefficient):
+                    return True
+        return False
+
+    @staticmethod
+    def _gcd_by_trial_division(poly_ring, polys: list, denom):
+        """
+        Compute gcd(denom, *polys) by trial division with the factors of denom.
+
+        Since the gcd divides denom, it is the product of the factors f of
+        denom, each raised to the highest power (up to its multiplicity in
+        denom) that divides all polys. Only ``rem`` by (usually rational) monic
+        factors is required, which avoids the expression swell of the
+        subresultant gcd for coefficients containing opaque atoms.
+
+        Factors are computed by :func:`sympy.factor_list` and may therefore
+        miss splittings that require an algebraic extension. In that case the
+        result is a common divisor that is not maximal, i.e. the fraction is
+        correct but possibly not fully reduced.
+
+        Returns None if denom cannot be factored.
+        """
+        P = poly_ring
+        x = P.symbols[0]
+        try:
+            _, factors = sp.factor_list(P.to_sympy(denom), x)
+        except (PolynomialError, DomainError, CoercionFailed, NotImplementedError):
+            return None
+
+        gcd = P.one
+        for f_expr, mult in factors:
+            f = P.from_sympy(f_expr)
+            if f.degree() <= 0:
+                continue
+            f = f.monic()
+
+            # highest k <= mult such that f^k divides all polys
+            k = 0
+            current = polys
+            while k < mult:
+                quotients = []
+                for c in current:
+                    q, r = c.div(f)
+                    if r:
+                        break
+                    quotients.append(q)
+                else:
+                    current = quotients
+                    k += 1
+                    continue
+                break
+
+            if k:
+                gcd *= f**k
+        return gcd
 
     @staticmethod
     def normalize_denominator(poly_ring: Ring, numer: Dict[sp.Expr, DomainElement], denom: DomainElement):
@@ -1586,79 +1661,158 @@ def chop_poly(p, tol):
     return ring.from_dict(d)
 
 
-def hermite_interpolator(q: QuasiPolynomialElement, roots):
+def exp_mod(tau, d: PolyElement) -> PolyElement:
     """
-    Construct the unique polynomial h with degree < D such that
+    Return r = exp(tau*s) mod d, i.e. the Hermite interpolant of exp(tau*s) at
+    the roots of the monic polynomial d.
 
-        h^(j)(lambda_i) = f^(j)(lambda_i),
-        j = 0, ..., multiplicity_i - 1.
+    With d = s^a * e, gcd(s^a, e) = 1:
 
-    Parameters
-    ----------
-    q:
-        Quasipolynomial with polynomial coefficients.
-    roots:
-        Dictionary {root: multiplicity}.
+    - mod s^a  : truncated Taylor series sum_{k<a} tau^k s^k / k! (exact),
+    - mod e    : sum_k E_k s^k with opaque atoms E_k = [exp(tau*C_e)]_{k,0},
+                 C_e being the companion matrix of e,
 
-    Returns
-    -------
-    h:
-        Hermite interpolation polynomial.
+    combined by the Chinese remainder theorem.
     """
-    assert q.denom.is_one
+    P = d.ring
+    K = P.domain
+    s = P.gens[0]
+    tau = sympify(tau)
 
-    ring = q.ring
-    coeff_ring = ring.domain
-    var = coeff_ring.symbols[0]
+    # split off s^a
+    a = min(m[0] for m in d.monoms())
+    e = d.exquo(s**a) if a else d
 
-    # create coefficients
-    D = sum(roots.values())
-    p_dict = sp.symbols(f"c0:{D}")
+    # exact Taylor part
+    taylor = P.zero
+    for k in range(a):
+        taylor += K.from_sympy(tau**k / sp.factorial(k)) * s**k
 
-    h_trial = sum(p_dict[k] * var**k for k in range(D))
+    if e.degree() <= 0:
+        return taylor
 
-    equations = []
-    q_derivs = [q]
-    h_derivs = [h_trial]
-    rhs_map = {}
-    for root, multiplicity in roots.items():
-        for j in range(multiplicity):
-            if len(q_derivs) <= j:
-                q_derivs.append(q_derivs[j-1].diff(var))
-                h_derivs.append(h_derivs[j-1].diff(var))
+    # opaque part
+    var = P.symbols[0]
+    e = e.monic()
+    e_terms = {m[0]: c for m, c in e.terms()}
+    e_coeffs = tuple(K.to_sympy(e_terms.get(k, K.zero)) for k in range(e.degree(), -1, -1))
+    r_e = P.zero
+    for k in range(e.degree()):
+        r_e += K.from_sympy(ExpModCoefficient(tau, e_coeffs, k, var)) * s**k
 
-            lhs = h_derivs[j].subs(var, root)
+    if not a:
+        return r_e
 
-            # prohibit the explicit extension of qpoly evaluations
-            rhs_val = q_derivs[j](root, evaluate=False)
-            rhs_dummy = sp.Dummy()
-            rhs_map[rhs_dummy] = rhs_val
-            equations.append(lhs - rhs_dummy)
-
-    solution = sp.solve(equations, p_dict, dict=True)
-    if not solution:
-        raise ValueError("The Hermite interpolation system has no solution.")
-
-    h = coeff_ring(h_trial.subs(solution[0]).subs(rhs_map))
-    return h
+    # CRT: r = T + s^a * ((r_e - T) * (s^a)^{-1} mod e)
+    s_a = s**a
+    u, _, g = s_a.gcdex(e)  # u * s^a + _ * e = g, g constant since gcd = 1
+    u = u.quo_ground(g.LC)
+    return taylor + s_a * ((r_e - taylor) * u).rem(e)
 
 
-class UnevaluatedQuasipolynomial(Expr):
+@lru_cache(maxsize=1024)
+def _exp_companion_column(tau, coeffs: tuple, prec: int) -> tuple:
     """
-    Quasipolynomial expression that is not evaluated unless released.
+    First column of exp(tau * C), C being the companion matrix of the monic
+    polynomial with coefficients ``coeffs`` (highest degree first), i.e. the
+    coefficients of exp(tau*s) mod p(s) w.r.t. 1, s, ..., s^(D-1).
     """
-    def __new__(cls, qp: QuasiPolynomialElement, val, res):
-        obj = Expr.__new__(cls, res.as_expr())
-        obj._qp = qp
-        obj._val = val
-        obj._res = res
+    D = len(coeffs) - 1
+    with mp.workprec(prec + 30):
+        wp = mp.mp.prec
+        a = [mp.mpmathify(sympify(c)._to_mpmath(wp)) for c in coeffs]
+        # multiplication by s on the basis 1, s, ..., s^(D-1) modulo p
+        M = mp.zeros(D, D)
+        for i in range(1, D):
+            M[i, i - 1] = 1
+        for i in range(D):
+            M[i, D - 1] = -a[D - i]
+        E = mp.expm(mp.mpmathify(tau._to_mpmath(wp)) * M)
+        return tuple(E[i, 0] for i in range(D))
+
+
+class ExpModCoefficient(AtomicExpr):
+    """
+    Opaque k-th coefficient of exp(tau*s) mod p(s), i.e. of the Hermite
+    interpolant of exp(tau*s) at the roots of the monic polynomial p:
+
+        exp(tau*s) mod p(s) = sum_k E_k s^k,   E_k = [exp(tau*C_p)]_{k,0},
+
+    with C_p the companion matrix of p.
+
+    This is an atom without args that sympy treats like a symbol
+    (``is_number`` is False), so it never sees or simplifies the value behind
+    it. Its numerical value is
+    obtained via a (cached) matrix exponential of the companion matrix, no
+    roots of p are required. The value is real whenever tau and p are real.
+    """
+
+    is_commutative = True
+    is_number = False
+
+    __slots__ = ("_tau", "_coeffs", "_k", "_var", "_str")
+
+    def __new__(cls, tau, coeffs, k: int, var: sp.Symbol = None):
+        obj = AtomicExpr.__new__(cls)
+        obj._str = None
+        obj._tau = sympify(tau)
+        obj._coeffs = tuple(sympify(c) for c in coeffs)
+        obj._k = int(k)
+        obj._var = var if var is not None else sp.Symbol("s")
+        if not 0 <= obj._k < len(obj._coeffs) - 1:
+            raise ValueError("Coefficient index out of range")
         return obj
 
-    def __str__(self):
-        return f"{self.__class__}({self._qp}, {self._val})"
+    def _hashable_content(self):
+        return (self._tau, self._coeffs, self._k)
+
+    def __getnewargs__(self):
+        return (self._tau, self._coeffs, self._k, self._var)
+
+    @property
+    def tau(self):
+        return self._tau
+
+    @property
+    def index(self):
+        return self._k
+
+    @property
+    def modulus(self) -> sp.Expr:
+        """ The polynomial p as expression. """
+        D = len(self._coeffs) - 1
+        return sp.Add(*(c * self._var ** (D - i) for i, c in enumerate(self._coeffs)))
+
+    def _eval_is_extended_real(self):
+        if self._tau.is_extended_real and all(c.is_extended_real for c in self._coeffs):
+            return True
+        return None
+
+    def _eval_evalf(self, prec):
+        v = _exp_companion_column(self._tau, self._coeffs, prec)[self._k]
+        return Expr._from_mpmath(v, prec)
 
     def doit(self, **hints):
-        if hints.get("deep", True):
-            return self.args[0].doit(**hints)
-        else:
-            return self.args[0]
+        return self
+
+    def _sympystr(self, printer):
+        # cached: sympy sorts atoms by str(), which happens very often
+        if self._str is None:
+            self._str = "ExpMod({}, {}, {})".format(
+                printer._print(self._tau), printer._print(self.modulus), self._k
+            )
+        return self._str
+
+    def _latex(self, printer):
+        return r"\left[e^{{{} {}}} \bmod {}\right]_{{{}}}".format(
+            printer._print(self._tau), printer._print(self._var),
+            printer._print(self.modulus), self._k
+        )
+
+    def _print_numeric(self, printer):
+        """ Code printers (lambdify, plot, ...) get the numerical value. """
+        dps = 30 if printer.printmethod == "_mpmathcode" else 17
+        return printer._print(self.evalf(dps))
+
+    _pythoncode = _mpmathcode = _lambdacode = _tensorflowcode = _ccode = \
+        _print_numeric

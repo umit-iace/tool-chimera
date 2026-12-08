@@ -6,7 +6,6 @@ from chimera.qpoly import (
     CachedPoly,
     QuasiPolynomialElement,
     QuasiPolynomialRing,
-    hermite_interpolator,
 )
 
 # generators
@@ -292,31 +291,6 @@ def test_diff():
                 assert err.simplify() == 0
 
 
-def test_call():
-    # single denominator zero at 0
-    s_0 = (sigma ** sp.sqrt(2) - 1) / (s)
-    # single denominator zero at 2
-    s_2 = (sigma ** sp.sqrt(2) - sp.exp(2 * sp.sqrt(2))) / (s - 2)
-    # double denominator zero at 3
-    s_33 = (sigma ** sp.sqrt(2) - sp.exp(3 * sp.sqrt(2)))**2 / (s - 3)**2
-
-    cases = [(s_0, 0), (s_2, 2), (s_33, 3)]
-
-    for expr, pole in cases:
-        qp = QuasiPolynomialElement.from_expr(qr, expr)
-
-        # evaluate at some value
-        val = 12334
-        r = qp(val)
-        err = r - expr.subs(sigma, sp.exp(s)).subs(s, val)
-        assert err.simplify() == 0
-
-        # evaluate at denom zero
-        r = qp(pole)
-        err = r - expr.subs(sigma, sp.exp(s)).limit(s, pole)
-        assert err.simplify() == 0
-
-
 def test_cached_poly():
     R = sp.PolynomialRing(sp.QQ, "x")
     x = R.symbols[0]
@@ -341,24 +315,32 @@ def test_cached_poly():
     assert p.factor_list() == cp.factor_list()
 
 
-def test_hermite_interpolator():
+@pytest.mark.parametrize("d", [
+    (s - 1) * (s - 2) * (s - 3),            # simple real roots
+    (s - 1) ** 2 * (s + 2) ** 3,            # multiple roots
+    s**3 * (s - 1),                         # factor s^a (exact Taylor part + CRT)
+    s**2 * (s**2 - 2 * s + 5) ** 2,         # repeated complex pair + s^a
+])
+def test_hermite_interpolator(d):
     f, _ = case_6()
-    roots = {
-        1: 1,
-        2: 1,
-        3: 1,
-    }
-    fq = QuasiPolynomialElement.from_expr(qr, f)
-    hp = hermite_interpolator(fq, roots)
-    h = hp.as_expr()
-    sp.pprint(hp, wrap_line=False)
-    for r,k in roots.items():
-        for j in range(k-1):
-            assert j == 0
-            assert f.diff(s,j).subs(s,r) == hp.diff(s).subs(s,r)
+    q = QuasiPolynomialElement.from_expr(qr, f / d)
+    # no cancellation between f and d, nodes are the roots of d
+    assert q.denom.degree() == sp.degree(d, s)
 
-    sp.plot(f.subs(sigma, sp.exp(s)), (s, 0,5))
-    sp.plot(h, (s, 0, 5))
+    hp = q.hermite_interpolator()
+    h = hp.as_expr()
+
+    assert hp.degree() < q.denom.degree()
+
+    # Hermite conditions: f^(j)(r) = h^(j)(r) for j < multiplicity of r
+    fe = f.subs(sigma, sp.exp(s))
+    for r, m in sp.roots(d, s).items():
+        for j in range(m):
+            lhs = fe.diff(s, j).subs(s, r)
+            rhs = h.diff(s, j).subs(s, r)
+            err = sp.N(lhs - rhs, 30)
+            scale = max(1, abs(sp.N(lhs, 30)))
+            assert abs(err) < 1e-20 * scale
 
 
 def test_DM():
