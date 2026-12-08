@@ -12,6 +12,7 @@ from chimera.algos import (
     move_col_degrees_on_diagonal,
     qplde,
     reduce_matrix_shifts,
+    solve_eq_system,
 )
 from chimera.poly import random_col_reduced_mat
 from chimera.qpoly import QuasiPolynomialRing
@@ -60,8 +61,71 @@ def test_qplde():
     assert rq.element.degmax() <= m[0,0].element.degmax()
     assert rq.element.degree() <= m[0,0].element.degree()
 
-    assert qq.is_entire
-    assert rq.is_entire
+    assert qq.element.is_entire
+    assert rq.element.is_entire
+
+
+@pytest.mark.parametrize("a, b", [
+    ([[2, 1], [1, 3]], [3, 5]),                # regular
+    ([[0, 1], [0, 2]], [3, 6]),                # pivot not in the first column
+    ([[1, 2, 0], [0, 0, 1]], [4, 5]),          # underdetermined, free variable
+])
+def test_solve_eq_system(a, b):
+    a_mat = DomainMatrix([[sp.QQ(e) for e in row] for row in a], (len(a), len(a[0])), sp.QQ)
+    b_vec = DomainMatrix([[sp.QQ(e)] for e in b], (len(b), 1), sp.QQ)
+    x_num, den = solve_eq_system(a_mat, b_vec)
+    assert a_mat * x_num == b_vec * den
+
+
+def test_solve_eq_system_inconsistent():
+    a_mat = DomainMatrix([[sp.QQ(1), sp.QQ(1)], [sp.QQ(2), sp.QQ(2)]], (2, 2), sp.QQ)
+    b_vec = DomainMatrix([[sp.QQ(1)], [sp.QQ(3)]], (2, 1), sp.QQ)
+    with pytest.raises(ValueError):
+        solve_eq_system(a_mat, b_vec)
+
+
+def test_solve_eq_system_qpoly():
+    # monomial system as set up by qplde (leading terms)
+    qp_ring = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma)
+    a_mat = DomainMatrix.from_list(
+        [[(s**2 - 2) * sigma ** sp.sqrt(3), s * sigma], [0, (s + 1) * sigma**2]], qp_ring
+    )
+    b_vec = DomainMatrix.from_list([[s * sigma ** sp.sqrt(5)], [3 * sigma**4]], qp_ring)
+    x_num, den = solve_eq_system(a_mat, b_vec)
+    assert a_mat * x_num == b_vec * DomainMatrix([[den]], (1, 1), qp_ring)
+
+
+@pytest.mark.parametrize("den", [
+    s**2 * (s - 1),                                     # s^a part + simple root
+    (s - 2) ** 2 * (s**2 + 1) * sigma ** sp.sqrt(2),    # multiple + complex roots, shift
+])
+def test_make_entire_vec(den):
+    coeff_dom = sp.EX.poly_ring(s)
+    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
+
+    nums = [
+        s * sigma ** sp.sqrt(5) + 1,
+        (s**2 + 2) * sigma + 3 * s,
+        (2 * s + 1) * sigma ** sp.sqrt(5) - s * sigma ** (-sp.pi),
+        # shares a factor with den: per-entry normalisation would alter its denominator
+        s * (s - 2) * (s + 3) * sigma ** sp.sqrt(5),
+        0,
+    ]
+    num_vec = DomainMatrix.from_list([[n] for n in nums], qp_ring)
+    den_q = qp_ring(den)
+
+    e_vec, p_vec = make_entire_vec(num_vec, den_q)
+
+    for num, e, p in zip(num_vec.flat(), e_vec.flat(), p_vec.flat()):
+        # exact decomposition q = e + p
+        assert not (e + p - num.quo_monom(den_q))
+        assert e.is_entire
+
+    # all entries share the reductions exp(tau*s) mod D: one set of atoms per delay
+    atoms = set().union(*(p.as_expr().atoms(ExpModCoefficient) for p in p_vec.flat()))
+    delays = {a.tau for a in atoms}
+    deg_e = max((a.modulus.as_poly(s).degree() for a in atoms), default=0)
+    assert len(atoms) <= len(delays) * deg_e
 
 
 def _generate_test_case(n, nm, np):

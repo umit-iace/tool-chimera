@@ -439,98 +439,29 @@ def qplde(mat: sp.Matrix, row: int, c_gen: sp.Symbol) -> tuple[sp.Matrix, sp.Mat
 def solve_eq_system(
     a_mat: DomainMatrix, b_vec: DomainMatrix
 ) -> tuple[DomainMatrix, Any]:
-    # solve eq sys
-    m, n = a_mat.shape
-    a_mat_aug = a_mat.hstack(b_vec)
-    a_mat_rref, den, pivots = a_mat_aug.rref_den()
-
-    # check for zero rows
-    for _r in range(m):
-        if all([a_mat_rref[_r, c].is_zero() for c in range(n)]):
-            if not a_mat_rref[_r, -1].is_zero():
-                raise ValueError("System has no solution")
-            z_idx = _r
-            break
-    else:
-        z_idx = m
-
-    # disassemble the augmented matrix in rre form
-    s_mat = a_mat_rref[:z_idx, z_idx:-1]
-    c_vec = a_mat_rref[:z_idx, -1]
-
-    # if the system is underdetermined, chose free vars to zero
-    q_free = DomainMatrix.zeros((n - z_idx, 1), a_mat.domain)
-    # if the system is underdetermined, chose free vars to one
-    # q_free = DomainMatrix.ones((n-z_idx, 1), a_mat.domain) * den
-
-    q_dep = c_vec - s_mat * q_free
-    q_num = DomainMatrix.vstack(q_dep, q_free)
-
-    return q_num, den
-
-
-def make_entire(
-    expr: QPoly,
-    rat_sym: sp.Symbol,
-    gen_expr: sp.Expr = None,
-) -> Tuple[QPoly, sp.Expr]:
     """
-    Convert a generalised polynomial in *sig_gen* with rational coefficients
-    in *sym* into a version without singularities
+    Solve a_mat * x = b_vec fraction-free.
 
-    As the result is a whole function it can therefore be interpreted as the
-    Laplace transform of a shift operator with compact support.
-
-    Args:
-        expr (QPoly): Expression to work on
-        rat_sym (sp.Symbol): Free variable of the rational coefficients
-        gen_expr (sp.Expr): Expression in sym, that will be substituted for *gp_gen*
+    The augmented matrix [a_mat | b_vec] is brought into fraction-free reduced
+    row echelon form, whose pivot entries all equal ``den``. The system is
+    inconsistent iff the column of b_vec is a pivot column. Free variables
+    (non-pivot columns) are set to zero.
 
     Returns:
-        GenPoly, Expr: Tuple of the resulting expression without singularities (entire function in rat_sym)
-        as well as the correcting factor.
+        Tuple (x_num, den) with x = x_num / den.
     """
-    if expr.is_zero:
-        return expr, sp.S.Zero
-    if gen_expr is None:
-        gen_expr = sp.exp(rat_sym)
-    if rat_sym not in gen_expr.free_symbols:
-        raise ValueError(
-            "The expression to substitute for the GenPoly generator must "
-            "contain the free variable of the rational coefficients."
-        )
+    n = a_mat.shape[1]
+    a_mat_rref, den, pivots = a_mat.hstack(b_vec).rref_den()
 
-    # extract the common denominator
-    num, den = expr.as_numer_denom()
+    if n in pivots:
+        raise ValueError("System has no solution")
 
-    # factorise the denominator, extract leading coefficient for normalisation
-    p_den = sp.Poly(den.as_expr(), rat_sym)
-    lc = p_den.LC()
-    rts = sp.roots(p_den, rat_sym)
+    # pivot variables from the rhs column, free variables zero
+    x_num = [a_mat.domain.zero] * n
+    for row, col in enumerate(pivots):
+        x_num[col] = a_mat_rref[row, n].element
 
-    # start without denominator and iteratively add zeroes
-    eq = QPoly(num / lc, *expr.gens)
-    for r, m in rts.items():
-        logger.debug(f"Lifting root at {rat_sym}={r} with multiplicity {m}")
-
-        # compute derivatives
-        eq_k_ds = [eq.as_expr().subs(expr.gen, gen_expr)]
-        for i in range(1, m):
-            eq_k_ds.append(eq_k_ds[-1].diff(rat_sym))
-
-        # compute the limit at s = r
-        eq_at_r = sp.Add(
-            *[
-                eq_k_ds[i].subs(rat_sym, r) * (rat_sym - r) ** i / sp.factorial(i)
-                for i in range(m)
-            ]
-        )
-        # include multiple roots in one step
-        eq = (eq - eq_at_r) / (rat_sym - r) ** m
-
-    p = QPoly.from_dict({0: eq.as_dict().get(0, sp.S.Zero)}, eq.gen)
-    # add offset term to original expression
-    return expr + p, p
+    return DomainMatrix([[x] for x in x_num], (n, 1), a_mat.domain), den
 
 
 def make_entire_vec(
