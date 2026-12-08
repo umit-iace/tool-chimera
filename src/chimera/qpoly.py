@@ -771,7 +771,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             return self, self.ring.zero
 
         h = hermite_interpolator(self.numer, self.poles)
-        corr = self.new(h, self.denom, normalize=False)
+        corr = self.new({0: h}, self.denom, normalize=False)
         entire = self - corr
 
         return entire, corr
