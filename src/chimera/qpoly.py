@@ -580,7 +580,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 q = q + q_k
 
         q_star, p = q.to_entire()
-        r_star = r - p * g
+        r_star = r + p * g
 
         return q_star, r_star
 
