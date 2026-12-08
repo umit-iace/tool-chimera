@@ -197,7 +197,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     def copy(self):
         """Return a copy of quasi polynomial self."""
-        return self.new(self)
+        return self.new(self._numer, self._denom, normalize=False)
 
     def subs(self, x, a=None):
         # TODO

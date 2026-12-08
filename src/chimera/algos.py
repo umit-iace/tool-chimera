@@ -446,8 +446,8 @@ def solve_eq_system(
 
     # check for zero rows
     for _r in range(m):
-        if all([a_mat_rref[_r, c] == a_mat.domain.zero for c in range(n)]):
-            if a_mat_rref[_r, -1] != a_mat.domain.zero:
+        if all([a_mat_rref[_r, c].is_zero() for c in range(n)]):
+            if not a_mat_rref[_r, -1].is_zero():
                 raise ValueError("System has no solution")
             z_idx = _r
             break
@@ -537,9 +537,7 @@ def make_entire_vec(
     num_vec: DomainMatrix,
     den: QuasiPolynomialElement,
 ) -> Tuple[DomainMatrix, DomainMatrix]:
-    # split den in monom and coeff
-    assert den.is_term
-    den_mon = den.LM()
+    assert den.is_monomial
     den_coeff = den.LC()
 
     # convert to ring and factorise the denominator,
@@ -554,8 +552,7 @@ def make_entire_vec(
     rts = sp.roots(den_poly, den_poly.gen)
 
     # divide num vector by den
-    den_term = (den_mon.exponents()[0], den_poly_lc)
-    num_vec_n = num_vec.applyfunc(lambda e: e.quo_monom(den_term))
+    num_vec_n = num_vec.applyfunc(lambda e: e.quo_monom(den))
 
     e_vec = []
     p_vec = []

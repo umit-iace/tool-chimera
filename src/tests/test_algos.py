@@ -6,18 +6,16 @@ from sympy import Integer, Matrix, pprint, sqrt
 from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
-from chimera import QPoly, QuasiPolynomialRing
 from chimera.algos import (
     canonical_form,
     check_col_degrees_on_diagonal,
-    make_entire,
     move_col_degrees_on_diagonal,
     qplde,
     reduce_matrix_shifts,
 )
 from chimera.poly import random_col_reduced_mat
+from chimera.qpoly import QuasiPolynomialRing
 from chimera.utils import (
-    check_singularities,
     get_lccm,
     get_matrix_terms,
     show_matrix_degree,
@@ -32,29 +30,6 @@ sigma = sp.Symbol("sigma", positive=True, real=True)
 s = sp.Symbol("s")
 
 
-def test_make_entire():
-    exprs = [
-        2 * s / s**3 * (3 * s + 4) * sigma**3 + 1 / (s**2 + 2) * sigma,
-        1 / s**4 * sigma ** sp.sqrt(3),
-        1 / (1 - s) ** 4 * sigma ** sp.sqrt(3),
-        # 2 * s / (3 * s**2 - 5 * s + 4) * sigma**3 + (s**4 + 1) / s**2 * (s**2 - 2) * sigma,
-    ]
-    for expr in exprs:
-        print(f"Testing {expr}:")
-        gp = QPoly(expr, sigma)
-        egp, p = make_entire(gp, s)
-
-        print("Checking for singularities in quotient and remainder:")
-        check_singularities(egp, s, sigma, sp.exp(s))
-
-        # all coefficients should stay the same, except for the constant part
-        for exp, cff in egp.as_dict().items():
-            if exp == 0:
-                continue
-            err = (gp.as_dict()[exp] - cff).as_expr().simplify()
-            assert err == 0
-
-
 def test_qplde():
     # scalar case
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
@@ -65,7 +40,7 @@ def test_qplde():
         y = (s ** 2 - 2) * sigma ** sp.sqrt(3) + 4,
 
     # convert to domain system
-    coeff_dom = sp.EX.frac_field(s)
+    coeff_dom = sp.EX.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
 
     m = DomainMatrix.from_list([[y], [x]], qp_ring)
@@ -85,11 +60,8 @@ def test_qplde():
     assert rq.element.degmax() <= m[0,0].element.degmax()
     assert rq.element.degree() <= m[0,0].element.degree()
 
-    print("Checking for singularities in quotient...")
-    assert check_singularities(qq.element, s, sigma, sp.exp(s), verbose=True)
-
-    print("Checking for singularities in remainder...")
-    assert check_singularities(rq.element, s, sigma, sp.exp(s), verbose=True)
+    assert qq.is_entire
+    assert rq.is_entire
 
 
 def _generate_test_case(n, nm, np):
@@ -145,7 +117,7 @@ def _run_reduction_test(case):
     # sp.pprint(m, wrap_line=False)
 
     # convert to domain system
-    coeff_dom = sp.EX.frac_field(s)
+    coeff_dom = sp.EX.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
     m = DomainMatrix.from_list(m.tolist(), domain=qp_ring)
     show_matrix_degree(m)
