@@ -373,7 +373,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if evaluate:
             return res.as_expr()
         else:
-            return UnevaluatedQuasipolynomial(f, res, val)
+            return UnevaluatedQuasipolynomial(f, val, res)
 
     def __call__(self, val, evaluate=True):
         return self.evaluate(val, evaluate)
@@ -1633,7 +1633,7 @@ def hermite_interpolator(q: QuasiPolynomialElement, roots):
             lhs = h_derivs[j].subs(var, root)
 
             # prohibit the explicit extension of qpoly evaluations
-            rhs_val = UnevaluatedExpr(q_derivs[j](root))
+            rhs_val = q_derivs[j](root, evaluate=False)
             rhs_dummy = sp.Dummy()
             rhs_map[rhs_dummy] = rhs_val
             equations.append(lhs - rhs_dummy)

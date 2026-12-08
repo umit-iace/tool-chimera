@@ -1,21 +1,19 @@
 import random as rd
 
 import pytest
-import numpy as np
 import sympy as sp
 
 from chimera.poly import column_reduced_form
 from chimera.qpoly import QuasiPolynomialRing
 from chimera.utils import (
-    check_prediction_condition,
     check_delay_condition,
-    generate_integer_transform,
-    get_term,
+    check_prediction_condition,
+    factor_diag_post,
+    get_lccm,
     get_leading_column_degrees,
     get_leading_term_matrix,
-    get_lccm,
+    get_term,
     is_col_reduced,
-    factor_diag_post,
 )
 
 
@@ -273,58 +271,6 @@ def test_column_reduced_form():
     assert not u.det().free_symbols
     # yields the desired outcome
     assert is_col_reduced(mat_cr, s)
-
-
-@pytest.mark.skip("Takes too long")
-def test_generate_transform():
-    # tests
-    Arnf = np.array(
-        [
-            [0, 1, 0, 0, 0],
-            [0, 0, 1, 0, 0],
-            [-1, -2, -1, 3, 1],
-            [0, 0, 0, 0, 1],
-            [1, 3, -3, 1, -1],
-        ]
-    )
-    Brnf = np.array([[0, 0], [0, 0], [1, 1], [0, 0], [0, 1]])
-
-    print("Starting with system in MIMO-CCF:")
-    print(Arnf)
-    print(Brnf)
-
-    T, Tinv = generate_integer_transform(Arnf.shape[0])
-    print(T)
-
-    A = Tinv @ Arnf @ T
-    B = Tinv @ Brnf
-    print("Resulting 'original' system:")
-    print(A)
-    print(B)
-
-    b1 = B[:, 0:1]
-    b2 = B[:, 1:]
-    S = (
-        np.round(
-            np.hstack((B, A @ B, A @ A @ B, A @ A @ A @ B, A @ A @ A @ A @ B)).astype(
-                np.int64
-            )
-            * 1e5
-        )
-        / 1e5
-    )
-    Sn = np.round(np.hstack((b1, A @ b1, A @ A @ b1, b2, A @ b2)) * 1e5) / 1e5
-
-    Sinv = np.round(np.linalg.inv(Sn) * 1e5) / 1e5
-    A = np.round(A, 8)
-    B = np.round(B, 8)
-
-    q11 = Sinv[2, :]
-    q12 = Sinv[2, :] @ A
-    q13 = Sinv[2, :] @ A @ A
-    q21 = Sinv[4, :]
-    q22 = Sinv[4, :] @ A
-    Q = np.vstack((q11, q12, q13, q21, q22))
 
 
 def test_factor_diag():

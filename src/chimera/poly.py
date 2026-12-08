@@ -1,17 +1,16 @@
 import random as rd
 from typing import Iterable
 
-import numpy as np
 import sympy as sp
-from sympy import Matrix, Basic, poly, random_poly
-from sympy.polys.domains import QQ, EX
+from sympy import Basic, Matrix, poly, random_poly
+from sympy.polys.domains import EX, QQ
 from sympy.polys.matrices import DomainMatrix
 from sympy.polys.polytools import Poly
 
 from .utils import (
-    is_col_reduced,
     get_lccm,
     get_leading_column_degrees,
+    is_col_reduced,
     random_partition_m_parts,
 )
 
@@ -404,14 +403,15 @@ def is_in_row_hermite_form(H, x, domain=QQ):
 
 
 def column_reduced_form(
-    mat: sp.Matrix | DomainMatrix, sym: sp.Symbol, debug: bool = False
-) -> tuple[sp.Matrix | DomainMatrix, sp.Matrix | DomainMatrix]:
+    mat: Matrix | DomainMatrix, sym: sp.Symbol, debug: bool = False
+) -> tuple[Matrix | DomainMatrix, Matrix | DomainMatrix]:
     """
     Compute the column reduced form S of a matrix mat by using
     an unimodular right transformation :math:`M U = S`.
 
     Returns: Tuple(S, U)
     """
+    import numpy as np
     if mat.rank() < min(*mat.shape):
         raise ValueError("Provided matrix has no full generic rank")
 
