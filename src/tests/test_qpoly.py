@@ -1,8 +1,6 @@
-from pprint import pprint
-
 import pytest
 import sympy as sp
-from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed
+from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed, pprint
 
 from chimera.qpoly import (
     CachedPoly,
@@ -208,17 +206,13 @@ def test_mul():
 
 
 def test_div():
-    # scalar case
+    # scalar case (div ground)
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
     y = -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4
-
     x = qr(x)
     y = qr(y)
-
-    q = x / y
-    sp.pprint(q.as_expr(), wrap_line=False)
-    qs = q.to_entire()
-    sp.pprint(qs.as_expr(), wrap_line=False)
+    z = x / y
+    assert not z.is_entire
 
 
 def test_exquo():
@@ -356,6 +350,70 @@ def test_to_entire():
     for expr in exprs:
         sp.pprint(expr)
         q = QuasiPolynomialElement.from_expr(qr, expr)
-        qs = q.to_entire()
+        qs, p = q.to_entire()
         sp.pprint(qs.as_expr(), wrap_line=False)
-        assert qs.is_entire
+        assert qs._check_for_singularities()
+
+
+def test_qdiv():
+    xl = [
+        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
+        5 + 2 * sigma ** (-2 * sp.pi),
+        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
+        (-3 * s**2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
+        s * sigma ** sp.sqrt(5) + 1,
+        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5) + (s**2 + 2 * s) * sigma + 2 * s + 1,
+        5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
+        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1
+        + 5 * s
+        + (2 * s + 1) * sigma ** (-2 * sp.pi),
+    ]
+    yl = [
+        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
+        5 + 2 * sigma ** (-sp.pi),
+        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
+        -3 * s**3 + 29 * s**2 + 25 * s + 4,
+        (s**2 - 2) * sigma ** sp.sqrt(3) + 4,
+        (3 * s**4 + 2 * s**2) * sigma ** sp.sqrt(2)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1,
+        5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
+        (3 * s + 2 * s**3) * sigma ** sp.sqrt(2)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1
+        + 5 * s
+        + (2 * s**2 + 1) * sigma ** (-sp.pi),
+    ]
+
+    for x, y in zip(xl, yl):
+        print(f"Dividing")
+        pprint(x, wrap_line=False)
+        print(f"by")
+        pprint(y, wrap_line=False)
+
+        xp = qr(x)
+        yp = qr(y)
+        qp, rp = xp._qdiv(yp)
+        q = qp.as_expr()
+        r = rp.as_expr()
+
+        print(f"Quotient:")
+        pprint(q, wrap_line=False)
+        print(f"Remainder:")
+        pprint(r, wrap_line=False)
+
+        # check degrees of remainder
+        assert rp.degmax() <= yp.degmax()
+        assert rp.degree() <= yp.degree()
+
+        # check quotient
+        assert qp.is_entire
+        err = x - q * y - r
+        err = err.simplify()
+        print(f"error: {err}")
+        assert err == 0

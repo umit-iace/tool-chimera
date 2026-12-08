@@ -2,7 +2,7 @@ import logging
 
 import pytest
 import sympy as sp
-from sympy import Integer, Matrix, sqrt, pprint
+from sympy import Integer, Matrix, pprint, sqrt
 from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
@@ -12,8 +12,6 @@ from chimera.algos import (
     check_col_degrees_on_diagonal,
     make_entire,
     move_col_degrees_on_diagonal,
-    qpld_single,
-    qplde_single,
     qplde,
     reduce_matrix_shifts,
 )
@@ -22,8 +20,8 @@ from chimera.utils import (
     check_singularities,
     get_lccm,
     get_matrix_terms,
-    show_matrix_degrees,
     show_matrix_degree,
+    show_matrix_degrees,
 )
 
 # debugging
@@ -32,37 +30,6 @@ lg = logging.getLogger("chimera.algos").setLevel(logging.DEBUG)
 # generators
 sigma = sp.Symbol("sigma", positive=True, real=True)
 s = sp.Symbol("s")
-
-
-def test_qpld_single():
-    xl = [
-        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
-        5 + 2 * sigma ** (-2 * sp.pi),
-        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
-    ]
-    yl = [
-        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
-        5 + 2 * sigma ** (-sp.pi),
-        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
-    ]
-
-    for x, y in zip(xl, yl):
-        print(f"Dividing {x} by {y}:")
-        xp = QPoly(x, sigma)
-        yp = QPoly(y, sigma)
-        qp, rp = qpld_single(xp, yp, sigma)
-        r = rp.as_expr()
-        q = qp.as_expr()
-        print(f"q: {q}")
-        print(f"r: {r}")
-
-        assert rp.degmax() <= yp.degmax()
-        assert rp.degree() <= yp.degree()
-
-        err = x - q * y - r
-        err = err.simplify()
-        print(f"error: {err}")
-        assert err == 0
 
 
 def test_make_entire():
@@ -86,71 +53,6 @@ def test_make_entire():
                 continue
             err = (gp.as_dict()[exp] - cff).as_expr().simplify()
             assert err == 0
-
-
-def test_qplde_single():
-    coeff_dom = sp.QQ.poly_ring(s)
-    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    xl = [
-        (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
-        s * sigma ** sp.sqrt(5) + 1,
-        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5) + (s**2 + 2 * s) * sigma + 2 * s + 1,
-        5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
-        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5)
-        + (s**2 + 2 * s) * sigma
-        + 2 * s
-        + 1
-        + 5 * s
-        + (2 * s + 1) * sigma ** (-2 * sp.pi),
-    ]
-    yl = [
-        -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4,
-        (s**2 - 2) * sigma ** sp.sqrt(3) + 4,
-        (3 * s**4 + 2 * s**2) * sigma ** sp.sqrt(2)
-        + (s**2 + 2 * s) * sigma
-        + 2 * s
-        + 1,
-        5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
-        (3 * s + 2 * s**3) * sigma ** sp.sqrt(2)
-        + (s**2 + 2 * s) * sigma
-        + 2 * s
-        + 1
-        + 5 * s
-        + (2 * s**2 + 1) * sigma ** (-sp.pi),
-    ]
-    for x, y in zip(xl, yl):
-        print(f"Dividing")
-        pprint(x, wrap_line=False)
-        print(f"by")
-        pprint(y, wrap_line=False)
-
-        xp = qp_ring(x)
-        yp = qp_ring(y)
-        qep, rep = qplde_single(xp, yp, s)
-        qe = qep.as_expr()
-        re = rep.as_expr()
-        print(f"Quotient:")
-        pprint(qe, wrap_line=False)
-        print(f"Remainder:")
-        pprint(re, wrap_line=False)
-
-        test_rep = xp - qep * yp
-        err = (test_rep - rep).as_expr().simplify()
-        assert err == 0
-
-        test_re = x - qe * y
-        err = (test_re - re).simplify()
-        assert err == 0
-
-        # check degrees of remainder
-        assert rep.degmax() <= yp.degmax()
-        assert rep.degree() <= yp.degree()
-
-        print("Checking for singularities in quotient...")
-        assert check_singularities(qep, s, sigma, sp.exp(s), verbose=True)
-
-        print("Checking for singularities in remainder...")
-        assert check_singularities(rep, s, sigma, sp.exp(s), verbose=True)
 
 
 def test_qplde():

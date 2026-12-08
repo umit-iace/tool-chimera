@@ -127,6 +127,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         "_degmin",
         "_degmax",
         "_poles",
+        "_entire"
     )
 
     is_Poly = False
@@ -165,6 +166,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         self._degmin = None
         self._degmax = None
         self._poles = None
+        self._entire = None
 
     def new(self, numer, denom=None, normalize=True):
         """Create a new quasi polynomial element in the same ring."""
@@ -553,32 +555,37 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         """
         if g.degree() > f.degree():
             raise ValueError("Ambiguous data: dividend has higher degree than divisor.")
+
         g_dmax = g.degmax()
         g_dmin = g.degmin()
+        if g_dmax == g_dmin:
+            q = f._monom_div(g)
+            r = f.ring.zero
+        else:
+            q = f.ring.zero
+            r = f
+            while True:
+                r_dmax = r.degmax()
+                r_dmin = r.degmin()
 
-        q = f.ring.zero
-        r = f
-        while True:
-            r_dmax = r.degmax()
-            r_dmin = r.degmin()
+                max_done = r_dmax <= g_dmax
+                min_done = r_dmin >= g_dmin
 
-            max_done = r_dmax <= g_dmax
-            min_done = r_dmin >= g_dmin
+                if not max_done:
+                    mode = "leading"
+                elif not min_done:
+                    mode = "trailing"
+                else:
+                    break
 
-            if not max_done:
-                mode = "leading"
-            elif not min_done:
-                mode = "trailing"
-            else:
-                break
+                q_k = r.boundary_ratio(g, mode=mode)
+                r = r - q_k * g
+                q = q + q_k
 
-            q_k = r.boundary_ratio(g, mode=mode)
-            q_k_star = q_k.to_entire()
+        q_star, p = q.to_entire()
+        r_star = r - p * g
 
-            r = r - q_k_star * g
-            q = q + q_k_star
-
-        return q, r
+        return q_star, r_star
 
     def div(f, g):
         R = f.ring
@@ -648,29 +655,126 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     @property
     def is_entire(self):
-        return self._check_for_singularities()
+        if self._entire is None:
+            self._entire = self._check_for_singularities()
+        return self._entire
     
-    def _check_for_singularities(self, tol=1e-6):
-        var = self.ring.domain.symbols[0]
-        numer_derivs = [self.numer]
-        for p, m in self.poles.items():
-            for k in range(m):
-                if k == len(numer_derivs):
-                    numer_derivs.append(numer_derivs[-1].diff(var))
-                expr = numer_derivs[k](p)
-                res = abs(expr.doit().evalf())
-                if res > tol:
-                    return False
-        else:
+    def _check_for_singularities(self, tol=1e-6, dps=30):
+        """
+        Check numerically whether every pole of the denominator is cancelled
+        by a zero of the numerator with at least the same multiplicity.
+
+        For a pole p of multiplicity m, the conditions
+
+            n^(k)(p) = 0,  k = 0, ..., m-1
+
+        are tested, where n(s) = sum_tau n_tau(s) exp(tau*s). Derivatives are
+        evaluated via the Leibniz rule
+
+            (n_tau e^{tau s})^(k) = e^{tau s} sum_j C(k,j) tau^j n_tau^(k-j)(s),
+
+        so no symbolic derivatives or evaluations are required. Multiplicities
+        are obtained exactly by a square-free factorisation of the
+        denominator, the roots of each factor are computed numerically.
+
+        Args:
+            tol: Relative tolerance; a residual is considered zero if
+                ``|sum of terms| <= tol * sum |terms|``.
+            dps: Decimal digits used for the numerical computations.
+
+        Returns:
+            True if no singularities are present, False otherwise.
+        """
+        from math import comb
+
+        import mpmath as mp
+
+        if not self:
             return True
 
+        P = self.ring.domain
+        var = P.symbols[0]
+
+        # exact square-free factorisation of the denominator -> multiplicities
+        den = Poly(self._denom.as_expr(), var)
+        if den.degree() <= 0:
+            return True
+        factors = den.sqf_list()[1]
+        # cheap factors (e.g. s = 0) first, to fail early
+        factors.sort(key=lambda fm: fm[0].degree())
+
+        with mp.workdps(dps):
+            prec = mp.mp.prec
+
+            def to_mp(x):
+                x = sp.sympify(x)
+                # strip wrappers (e.g. from hermite_interpolator) that block evalf
+                ues = x.atoms(UnevaluatedExpr)
+                while ues:
+                    x = x.xreplace({u: u.args[0] for u in ues})
+                    ues = x.atoms(UnevaluatedExpr)
+                return mp.mpmathify(x._to_mpmath(prec))
+
+            # lazily converted numerator: list of (tau, dense coeffs low->high)
+            terms = None
+
+            def convert_terms():
+                res = []
+                for tau, coeff in self._numer.items():
+                    dense = [mp.mpf(0)] * (coeff.degree() + 1)
+                    for (i,), c in coeff.terms():
+                        dense[i] = to_mp(P.domain.to_sympy(c))
+                    res.append((to_mp(tau), dense))
+                return res
+
+            def poly_deriv(c, n, x):
+                # value of the n-th derivative of sum_i c_i x^i (Horner)
+                acc = mp.mpf(0)
+                for i in range(len(c) - 1, n - 1, -1):
+                    f = 1
+                    for t in range(n):
+                        f *= i - t
+                    acc = acc * x + f * c[i]
+                return acc
+
+            for fac, m in factors:
+                if fac.degree() == 1:
+                    # exact root, avoids the iterative root finder
+                    a, b = fac.all_coeffs()
+                    roots = [to_mp(-b / a)]
+                else:
+                    roots = [to_mp(r) for r in fac.nroots(n=dps, maxsteps=200)]
+
+                if terms is None:
+                    terms = convert_terms()
+
+                for p in roots:
+                    exps = [mp.exp(tau * p) for tau, _ in terms]
+                    for k in range(m):
+                        val = mp.mpf(0)
+                        scale = mp.mpf(0)
+                        for (tau, c), e in zip(terms, exps):
+                            for j in range(k + 1):
+                                t = comb(k, j) * tau**j * e * poly_deriv(c, k - j, p)
+                                val += t
+                                scale += abs(t)
+                        if abs(val) > tol * scale:
+                            return False
+
+        return True
+
     def to_entire(self):
+        """
+        Helper function to build an entire quasipolynomial
+        """
         if self.is_entire:
-            return self
+            return self, self.ring.zero
 
         h = hermite_interpolator(self.numer, self.poles)
-        new_numer = self.numer - h
-        return self.new(new_numer._numer, self.denom, normalize=False)
+        corr = self.new(h, self.denom, normalize=False)
+        entire = self - corr
+
+        return entire, corr
 
     @staticmethod
     def dict_to_expr(exp_coeff_map: dict, *gens: sp.Symbol) -> sp.Expr:

@@ -5,10 +5,10 @@ Utility functions
 import random as rd
 from typing import Callable
 
-import numpy as np
 import sympy as sp
-from sympy.core.random import seed, shuffle
 from sympy.core.function import AppliedUndef
+from sympy.core.random import seed, shuffle
+from sympy.matrices import Matrix
 from sympy.polys.domains.domainelement import DomainElement
 from sympy.polys.domains.expressiondomain import EX
 from sympy.polys.fields import FracElement
@@ -16,7 +16,6 @@ from sympy.polys.matrices import DomainMatrix
 from sympy.polys.matrices.domainscalar import DomainScalar
 from sympy.polys.rings import PolyElement
 from sympy.utilities.iterables import ordered_partitions
-from sympy.matrices import Matrix
 
 from .qpoly import QPoly, QuasiPolynomialElement
 
@@ -31,30 +30,6 @@ __all__ = [
     "build_hcf_state",
     "substitute_hcf_state",
 ]
-
-# seed using the 'cat ran over the keyboard' method
-rng_seed = 56802470204575498132489694523498
-rng = np.random.default_rng(rng_seed)
-seed(rng_seed)
-
-
-def generate_integer_transform(dim: int, max_entry: int = 4) -> np.ndarray:
-    """
-    Generate an integer-valued transformation into lumped MIMO controller form
-    """
-    found = False
-    i = 0
-    while not found:
-        T = rng.integers(low=-max_entry, high=max_entry, size=(dim, dim), endpoint=True)
-        det = np.linalg.det(T)
-        if np.abs(det) == 1:
-            Tinv = np.linalg.inv(T)
-            if np.max(np.abs(Tinv * det)) < max_entry + 1:
-                found = True
-        i += 1
-
-    print(f"Integer Transformation found after {i} iterations")
-    return T, Tinv
 
 
 def get_leading_term_matrix(mat, sym, subs=None):
@@ -436,36 +411,6 @@ def check_all_conds(mat, pred_sym, delay_sym, diff_sym):
             and check_prediction_condition(mat, pred_sym, diff_sym)
             and check_delay_condition(mat, delay_sym, diff_sym)
     )
-
-
-def check_equal(expr1, expr2, n=10, positive=False, strictly_positive=False):
-    """
-    Compare to symbolic expressions by substituting random values in them
-
-    Motivated by a Stackoverflow answer.
-    """
-    # determine over what range to generate random numbers
-    sample_min = -1
-    sample_max = 1
-    if positive:
-        sample_min = 0
-        sample_max = 1
-    if strictly_positive:
-        sample_min = 1
-        sample_max = 2
-
-    # regroup all free symbols from both expressions
-    free_symbols = set(expr1.free_symbols) | set(expr2.free_symbols)
-
-    # brute force equality testing n-times
-    for i in range(n):
-        test_values = np.random.uniform(sample_min, sample_max, len(free_symbols))
-        s_dict = {s: v for s, v in zip(free_symbols, test_values)}
-        res = (expr1 - expr2).evalf(subs=s_dict)
-        if not np.isclose(res, 0):
-            return False
-
-    return True
 
 
 def check_singularities(
