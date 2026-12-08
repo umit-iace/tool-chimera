@@ -1,7 +1,7 @@
 from collections import defaultdict
 from functools import lru_cache, reduce
 from operator import ge, gt, le, lt
-from typing import Any, Dict, Union
+from typing import Any, Union
 
 import mpmath as mp
 import sympy as sp
@@ -944,7 +944,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return f.new({f_deg - g_deg: quotient_num}, quotient_den, True)
 
     @staticmethod
-    def normalize_fraction(poly_ring, numer: Dict[sp.Expr, DomainElement], denom: DomainElement):
+    def normalize_fraction(poly_ring, numer: dict[sp.Expr, DomainElement], denom: DomainElement):
         """
         Perform a full normalisation
         """
@@ -1043,7 +1043,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return gcd
 
     @staticmethod
-    def normalize_denominator(poly_ring: Ring, numer: Dict[sp.Expr, DomainElement], denom: DomainElement):
+    def normalize_denominator(poly_ring: Ring, numer: dict[sp.Expr, DomainElement], denom: DomainElement):
         K = poly_ring.domain
         d_lc = denom.LC
 
