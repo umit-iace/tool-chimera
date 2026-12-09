@@ -884,8 +884,18 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return self._numer.get(exp, self.ring.domain.zero), self._denom
 
     def coeff_fraction(self, exp):
+        """ Return the coefficient of sigma**exp as reduced fraction. """
         P = self.ring.domain
-        return P.get_field().field.new(self._numer.get(exp, self.ring.domain.zero), self._denom)
+        numer = self._numer.get(exp, P.zero)
+        denom = self._denom
+        if numer and denom.degree() > 0:
+            gcd, (numer,) = self._coefficient_gcd(P, [numer], denom)
+            if gcd != P.one:
+                denom = P.exquo(denom, gcd)
+        elif not numer:
+            denom = P.one
+        # already reduced, avoid the generic cancel of FracField.new
+        return P.get_field().field.raw_new(numer, denom)
 
     def numer_iterterms(self):
         """Iterator over terms of a quasipolynomial. """
@@ -957,27 +967,102 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if not numer:
             return {}, P.one
 
-        gcd = None
-        if denom.degree() > 0 and QuasiPolynomialElement._has_opaque_atoms(P, numer.values()):
-            # the generic gcd (subresultants over EX) suffers from expression
-            # swell for coefficients containing opaque atoms
-            gcd = QuasiPolynomialElement._gcd_by_trial_division(P, list(numer.values()), denom)
-
-        if gcd is None:
-            gcd = denom
-            for coeff in numer.values():
-                gcd = P.gcd(gcd, coeff)
-                if gcd == P.one:
-                    break
-
+        gcd, coeffs = QuasiPolynomialElement._coefficient_gcd(P, list(numer.values()), denom)
         if gcd != P.one:
             denom = P.exquo(denom, gcd)
-            numer = {
-                exp: P.exquo(coeff, gcd)
-                for exp, coeff in numer.items()
-            }
+            numer = dict(zip(numer.keys(), coeffs))
 
         return QuasiPolynomialElement.normalize_denominator(P, numer, denom)
+
+    @staticmethod
+    def _coefficient_gcd(poly_ring, polys: list, denom):
+        """
+        Compute g = gcd(denom, *polys) and the quotients c / g of the polys.
+
+        For coefficients containing opaque atoms the generic gcd (subresultants
+        over EX) suffers from expression swell, hence trial division with the
+        factors of denom is used in that case.
+        """
+        P = poly_ring
+        if denom.degree() > 0 and QuasiPolynomialElement._has_opaque_atoms(P, polys):
+            res = QuasiPolynomialElement._gcd_by_trial_division(P, polys, denom)
+            if res is not None:
+                return res
+
+        gcd = denom
+        for coeff in polys:
+            gcd = P.gcd(gcd, coeff)
+            if gcd == P.one:
+                break
+        if gcd == P.one:
+            return gcd, polys
+        return gcd, [P.exquo(c, gcd) for c in polys]
+
+    @staticmethod
+    def _exact_quotient(poly_ring, c, f):
+        """
+        Return c / f if f divides c, None otherwise (f monic).
+
+        Synthetic division on sympy expressions, normalised by ``expand``
+        instead of the ``cancel`` that EX performs after every operation.
+        This suffices as the coefficients are linear combinations of opaque
+        atoms (and algebraic numbers). If a vanishing remainder is not
+        recognised, None is returned, i.e. the caller keeps the fraction
+        unreduced.
+        """
+        P = poly_ring
+        K = P.domain
+        n, m = c.degree(), f.degree()
+        if n < m:
+            return None if c else P.zero
+
+        cc = [S.Zero] * (n + 1)
+        for (i,), ci in c.terms():
+            cc[i] = K.to_sympy(ci)
+        fc = [S.Zero] * (m + 1)
+        for (j,), fj in f.terms():
+            fc[j] = K.to_sympy(fj)
+
+        quo = {}
+        for k in range(n - m, -1, -1):
+            q_k = sp.expand(cc[k + m])
+            if q_k != 0:
+                quo[(k,)] = K.from_sympy(q_k)
+                for j in range(m):
+                    cc[k + j] -= q_k * fc[j]
+
+        if any(sp.expand(r) != 0 for r in cc[:m]):
+            return None
+        return P.ring.from_dict(quo) if quo else P.zero
+
+    @staticmethod
+    def _vanish_numerically(poly_ring, polys: list, f_expr, x, dps: int = 30) -> bool:
+        """
+        Check numerically if all polys vanish at one root of f.
+
+        Used as a cheap necessary condition before exact trial division: if
+        the check fails, f cannot divide all polys. A wrong positive answer is
+        harmless (the exact division decides), a wrong negative answer only
+        leaves a fraction unreduced.
+        """
+        K = poly_ring.domain
+        try:
+            root = Poly(f_expr, x).nroots(n=dps)[0]
+        except Exception:
+            return True
+        with mp.workdps(dps):
+            prec = mp.mp.prec
+            r = mp.mpmathify(sympify(root)._to_mpmath(prec))
+            for c in polys:
+                val = mp.mpf(0)
+                scale = mp.mpf(0)
+                for (i,), ci in c.terms():
+                    t = mp.mpmathify(K.to_sympy(ci)._to_mpmath(prec)) * r**i
+                    val += t
+                    scale += abs(t)
+                if abs(val) > mp.mpf(10) ** (-dps // 2) * scale:
+                    return False
+        return True
 
     @staticmethod
     def _has_opaque_atoms(poly_ring, polys) -> bool:
@@ -1010,7 +1095,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         result is a common divisor that is not maximal, i.e. the fraction is
         correct but possibly not fully reduced.
 
-        Returns None if denom cannot be factored.
+        Returns:
+            Tuple (gcd, [c / gcd for c in polys]), or None if denom cannot be
+            factored.
         """
         P = poly_ring
         x = P.symbols[0]
@@ -1026,14 +1113,18 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 continue
             f = f.monic()
 
+            # cheap necessary condition: f | c requires c(root of f) = 0
+            if not QuasiPolynomialElement._vanish_numerically(P, polys, f_expr, x):
+                continue
+
             # highest k <= mult such that f^k divides all polys
             k = 0
             current = polys
             while k < mult:
                 quotients = []
                 for c in current:
-                    q, r = c.div(f)
-                    if r:
+                    q = QuasiPolynomialElement._exact_quotient(P, c, f)
+                    if q is None:
                         break
                     quotients.append(q)
                 else:
@@ -1044,7 +1135,8 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
             if k:
                 gcd *= f**k
-        return gcd
+                polys = current
+        return gcd, polys
 
     @staticmethod
     def normalize_denominator(poly_ring: Ring, numer: dict[sp.Expr, DomainElement], denom: DomainElement):

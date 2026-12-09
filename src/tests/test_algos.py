@@ -212,7 +212,7 @@ def _run_reduction_test(case):
 
     # the actual function call
     mrg, lg = reduce_matrix_shifts(m, s, sigma)
-    sp.pprint(lg.to_Matrix())
+    # sp.pprint(lg.to_Matrix())
 
     print("Reduction results:")
     show_matrix_degree(mrg)

@@ -243,27 +243,32 @@ def get_term(
         return (lc, ld), (tc, td)
 
     def _handle_qpoly_coefficients(_p, sym):
+        # leading/trailing terms wrt the coefficient variable, collected as
+        # {exponent: constant} and assembled once (constants of the
+        # coefficient ring, no conversion through the fraction field)
+        ground = _p.ring.domain.ring.ground_new
         ld = sp.S.NegativeInfinity
         td = sp.S.Infinity
-        lc = tc = _p.ring.zero
+        lc_terms = {}
+        tc_terms = {}
         (d_lc, d_ld), (d_tc, d_td) = _handle_polyelement(_p.denom)
         for e, c in _p.numer_iterterms():
             (_lc, _ld), (_tc, _td) = _handle_polyelement(c)
-            _lc = _p.ring({e: _lc})
-            if _ld == ld:
-                lc += _lc
-            elif _ld > ld:
+            if _ld > ld:
                 ld = _ld
-                lc = _lc
+                lc_terms = {}
+            if _ld == ld:
+                lc_terms[e] = ground(_lc)
 
-            _tc = _p.ring({e: _tc})
-            if _td == td:
-                tc += _tc
-            elif _td < td:
+            if _td < td:
                 td = _td
-                tc = _tc
+                tc_terms = {}
+            if _td == td:
+                tc_terms[e] = ground(_tc)
 
-        return (lc / d_lc, ld - d_ld), (tc / d_tc, td - d_td)
+        lc = _p.new(lc_terms, ground(d_lc), normalize=False)
+        tc = _p.new(tc_terms, ground(d_tc), normalize=False)
+        return (lc, ld - d_ld), (tc, td - d_td)
 
     # maybe it is a quasipolynomial?
     if isinstance(e, QuasiPolynomialElement):
