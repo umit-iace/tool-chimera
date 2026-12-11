@@ -17,13 +17,19 @@ from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify, sympify
 from sympy.polys.domains.domain import DomainElement
 from sympy.polys.domains.ring import Ring
+from sympy.polys.matrices import DomainMatrix
 from sympy.polys.fields import FracElement
 from sympy.polys.orderings import lex
 from sympy.polys.polyerrors import DomainError, PolynomialError, UnificationFailed
 from sympy.polys.rings import PolyElement, PolyRing
 from sympy.printing.defaults import DefaultPrinting
 
-__all__ = ["QuasiPolynomialElement", "QuasiPolynomialRing"]
+__all__ = [
+    "QuasiPolynomialElement",
+    "QuasiPolynomialRing",
+    "lower_to_polynomial_matrix",
+    "opaque_coefficient_atoms",
+]
 
 
 class CachedPoly:
@@ -739,6 +745,27 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         entire = self - corr
 
         return entire, corr
+
+    def to_ground(self) -> PolyElement:
+        """
+        Return the polynomial in the coefficient ring K[d] represented by self.
+
+        Raises:
+            CoercionFailed: If self contains shifts or is not polynomial in d.
+        """
+        if any(exp != 0 for exp in self._numer):
+            raise CoercionFailed(f"{self} contains shifts and cannot be lowered to K[d]")
+        P = self.ring.domain
+        num = self._numer.get(S.Zero, P.zero)
+        if not num:
+            return P.zero
+        den = self._denom
+        if den == P.one:
+            return num
+        q, r = num.div(den)                   # exact division in K[d]
+        if r:
+            raise CoercionFailed(f"{self} is not polynomial in {P.symbols}")
+        return q
 
     def hermite_interpolator(self) -> PolyElement:
         """
@@ -1625,3 +1652,54 @@ class ExpModCoefficient(AtomicExpr):
 
     _pythoncode = _mpmathcode = _lambdacode = _tensorflowcode = _ccode = \
         _print_numeric
+
+
+
+def opaque_coefficient_atoms(mat) -> list:
+    """
+    Sorted list of the ExpModCoefficient atoms occurring in the coefficients
+    of a DomainMatrix over a polynomial ring K[d] (e.g. K = EX).
+    """
+    K = mat.domain.domain
+    atoms = set()
+    for p in mat.to_ddm().flat():
+        for c in (p.coeffs() if p else ()):
+            atoms |= K.to_sympy(c).atoms(ExpModCoefficient)
+    return sorted(atoms, key=lambda a: (sp.default_sort_key(a.tau), a.index))
+
+
+def lower_to_polynomial_matrix(mat, sym=None):
+    """
+    Lower a shift-free DomainMatrix over a QuasiPolynomialRing K[d]{sigma}.
+
+    First, every element is converted to the coefficient ring K[d]. Then the
+    opaque ExpModCoefficient atoms E_0, ..., E_m occurring in the coefficients
+    are collected and the matrix is converted to ``K[E_0, ..., E_m][d]``,
+    such that the atoms become polynomial generators over the ground
+    domain K of the supplied matrix.
+
+    Args:
+        mat: DomainMatrix over a QuasiPolynomialRing.
+        sym: Polynomial generator, defaults to the one of K[d].
+
+    Returns:
+        Tuple (lowered matrix, list of the atoms used as generators).
+
+    Raises:
+        CoercionFailed: If an element contains shifts or is not polynomial
+            in d.
+    """
+    Q = mat.domain
+    if not getattr(Q, "is_QuasiPolynomialRing", False):
+        raise TypeError(f"Expected a matrix over a QuasiPolynomialRing, got {Q}")
+    P = Q.domain                              # coefficient ring K[d]
+    ground = P.domain                         # ground domain K
+    if sym is None:
+        sym = P.symbols[0]
+
+    rows = [[e.to_ground() for e in row] for row in mat.to_ddm()]
+    m = DomainMatrix(rows, mat.shape, P)
+    # return m
+    atoms = opaque_coefficient_atoms(m)
+    target = (ground[tuple(atoms)] if atoms else ground).poly_ring(sym)
+    return m.convert_to(target), atoms
