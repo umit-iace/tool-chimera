@@ -1,3 +1,4 @@
+import hashlib
 from collections import defaultdict
 from functools import lru_cache, reduce
 from operator import ge, gt, le, lt
@@ -16,9 +17,9 @@ from sympy import (
 from sympy.core.numbers import S
 from sympy.core.sympify import CantSympify, sympify
 from sympy.polys.domains.domain import DomainElement
+from sympy.polys.constructor import construct_domain
 from sympy.polys.domains.ring import Ring
 from sympy.polys.matrices import DomainMatrix
-from sympy.polys.fields import FracElement
 from sympy.polys.orderings import lex
 from sympy.polys.polyerrors import DomainError, PolynomialError, UnificationFailed
 from sympy.polys.rings import PolyElement, PolyRing
@@ -201,6 +202,27 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                                        frozenset((self._numer, self._denom))))
         return _hash
 
+    def lift(self, ring) -> "QuasiPolynomialElement":
+        """ Convert self into the (larger) quasipolynomial ring ``ring``. """
+        if ring == self.ring:
+            return self
+        return ring.convert_from(self, self.ring)
+
+    def _unified(f, g):
+        """
+        Bring f and g into a common ring if g is a quasipolynomial or
+        polynomial from a different (e.g. extended) ring.
+        """
+        if isinstance(g, QuasiPolynomialElement):
+            if g.ring == f.ring:
+                return f, g
+            R = f.ring.unify(g.ring)
+            return f.lift(R), g.lift(R)
+        if isinstance(g, PolyElement) and g.ring != f.ring.domain.ring:
+            R = f.ring.extend(f.ring.domain.unify(g.ring.to_domain()))
+            return f.lift(R), g.set_ring(R.domain.ring)
+        return f, g
+
     def copy(self):
         """Return a copy of quasi polynomial self."""
         return self.new(self._numer, self._denom, normalize=False)
@@ -236,6 +258,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if not q2:
             return not q1
 
+        q1, q2 = q1._unified(q2)
         q2 = q1.ring.convert(q2)
         if q1._numer == q2._numer and q1._denom == q2._denom:
             return True
@@ -380,13 +403,13 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return f.mul(g)
 
     def __divmod__(f, g):
-        ring = f.ring
-        g = ring.convert(g)
+        f, g = f._unified(g)
+        g = f.ring.convert(g)
         return f.div(g)
 
     def __rdivmod__(f, g):
-        ring = f.ring
-        g = ring.convert(g)
+        f, g = f._unified(g)
+        g = f.ring.convert(g)
         return g.div(f)
 
     def __mod__(f, g):
@@ -402,13 +425,13 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return g.__rdivmod__(f)[0]
 
     def __truediv__(f, g):
-        ring = f.ring
-        g = ring.convert(g)
+        f, g = f._unified(g)
+        g = f.ring.convert(g)
         return f.exquo(g)
 
     def __rtruediv__(f, g):
-        ring = f.ring
-        g = ring.convert(g)
+        f, g = f._unified(g)
+        g = f.ring.convert(g)
         return g.exquo(f)
 
     def __pow__(self, n):
@@ -433,6 +456,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         )
 
     def add_ground(f, g):
+        f, g = f._unified(g)
         P = f.ring.domain
         if not P.of_type(g):
             raise TypeError("add_ground only allowed for elements from coefficient ring")
@@ -445,6 +469,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return f.new(numer, f._denom, normalize=False)
 
     def add(f, g):
+        f, g = f._unified(g)
         ring = f.ring
         P = ring.domain
 
@@ -501,6 +526,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return f.add(-g)
 
     def mul(f, g):
+        f, g = f._unified(g)
         ring = f.ring
         g = ring.convert(g)
 
@@ -564,6 +590,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         # return q_star, r_star
 
     def div(f, g):
+        f, g = f._unified(g)
         R = f.ring
         P = R.domain
 
@@ -735,15 +762,21 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     def to_entire(self):
         """
-        Helper function to build an entire quasipolynomial
+        Compute a correction factor such that self + corr is entire
+
+        Results are returned in the coefficient ring of self, extended by the
+        generators required for the Hermite interpolant (see :class:`ExpMod`).
         """
         if self.is_entire:
             return self, self.ring.zero
 
         h = self.hermite_interpolator()
-        corr = self.new({0: h}, self.denom, normalize=False)
-        entire = self - corr
 
+        # the interpolant may require an extended coefficient ring
+        f = self.lift(self.ring.extend(h.ring))
+        corr = f.new({0: h}, f.denom, normalize=False)
+
+        entire = f - corr
         return entire, corr
 
     def to_ground(self) -> PolyElement:
@@ -1264,7 +1297,7 @@ class QuasiPolynomialRing(Ring):
             ):
             return self.ground_new(element)
         elif isinstance(element, K.dtype):
-            return P.ground_new(element)
+            return self.ground_new(element)
         elif isinstance(element, str):
             raise NotImplementedError("parsing")
         elif isinstance(element, dict):
@@ -1294,10 +1327,51 @@ class QuasiPolynomialRing(Ring):
         return K1.ground_new(K1.domain.convert(a, K0))
 
     def from_QuasiPolynomialRing(K1, a, K0):
-        """Convert an element of a quasipolynomial ring (used by unify). """
+        """
+        Convert an element of another quasipolynomial ring.
+
+        If both rings share the shift symbol, the conversion is carried out
+        coefficient-wise in the coefficient rings (exact, no sympy expressions
+        involved), e.g. from QQ[d]{sigma} to QQ[E_0, ...][d]{sigma}.
+        """
         if K1 == K0:
             return a
-        return K1.from_sympy(K0.to_sympy(a))
+        if K1.symbols != K0.symbols:
+            return K1.from_sympy(K0.to_sympy(a))
+        P1, P0 = K1.domain, K0.domain
+        numer = {exp: P1.convert_from(c, P0) for exp, c in a._numer.items()}
+        denom = P1.convert_from(a._denom, P0)
+        return K1.dtype(K1, numer, denom, normalize=False)
+
+    def unify(K0, K1, symbols=None):
+        """
+        Unify with another domain.
+
+        Two quasipolynomial rings in the same shift symbol are unified by
+        unifying their coefficient rings, e.g. QQ[d]{sigma} and
+        QQ[log(2)][d]{sigma} yield QQ[log(2)][d]{sigma}. Domains that can be
+        embedded into the coefficient ring are unified with the latter.
+        """
+        if symbols is not None:
+            return super().unify(K1, symbols)
+        if isinstance(K1, QuasiPolynomialRing):
+            if K0 == K1:
+                return K0
+            if K0.symbols != K1.symbols:
+                raise UnificationFailed(f"Cannot unify {K0} with {K1}")
+            return K0.__class__(K0.domain.unify(K1.domain), K0.symbols)
+        P = K0.domain.unify(K1)
+        if P == K0.domain:
+            return K0
+        return K0.__class__(P, K0.symbols)
+
+    def extend(self, P) -> "QuasiPolynomialRing":
+        """ Quasipolynomial ring with the (larger) coefficient ring P. """
+        if isinstance(P, PolyRing):
+            P = P.to_domain()
+        if P == self.domain:
+            return self
+        return self.__class__(P, self.symbols)
 
     def to_domain(self):
         return self
@@ -1483,32 +1557,52 @@ class ExpMod:
         return r
 
     def _compute(self, tau) -> PolyElement:
+        """
+        Compute r_tau = exp(tau*s) mod d.
+
+        The coefficients of r_tau are in general not elements of the ground
+        domain K of d (powers of tau for the factor s^a, opaque atoms for the
+        rest). Hence, the result lives in K'[s], where K' is K extended by the
+        required generators. Zero tests in K' are exact under the assumption
+        that these generators are algebraically independent.
+        """
         P = self.ring
-        K = P.domain
-        s = P.gens[0]
+        var = P.symbols[0]
 
         if tau.is_zero:
             return P.one
 
-        # exact Taylor part
-        taylor = P.zero
-        for k in range(self.a):
-            taylor += K.from_sympy(tau**k / sp.factorial(k)) * s**k
+        taylor_c = [tau**k / sp.factorial(k) for k in range(self.a)]
+        atoms = [
+            ExpModCoefficient(tau, self.e_coeffs, k, var)
+            for k in range(max(self.e.degree(), 0))
+        ]
+        # extend the ground domain K of P by the required generators, e.g.
+        # QQ[s] -> QQ[log(2), ExpMod(...)][s] (keeps the arithmetic exact)
+        K_c, _ = construct_domain([c for c in taylor_c + atoms if not c.is_zero])
+        P1 = P.clone(domain=P.domain.unify(K_c))
+        K1 = P1.domain
+        s = P1.gens[0]
 
-        if self.e.degree() <= 0:
+        # exact Taylor part
+        taylor = P1.zero
+        for k, c in enumerate(taylor_c):
+            taylor += K1.from_sympy(c) * s**k
+
+        if not atoms:
             return taylor
 
         # opaque part
-        var = P.symbols[0]
-        r_e = P.zero
-        for k in range(self.e.degree()):
-            r_e += K.from_sympy(ExpModCoefficient(tau, self.e_coeffs, k, var)) * s**k
+        r_e = P1.zero
+        for k, c in enumerate(atoms):
+            r_e += K1.from_sympy(c) * s**k
 
         if not self.a:
             return r_e
 
         # CRT: r = T + s^a * ((r_e - T) * (s^a)^{-1} mod e)
-        return taylor + self.s_a * ((r_e - taylor) * self.u).rem(self.e)
+        s_a, u, e = (x.set_ring(P1) for x in (self.s_a, self.u, self.e))
+        return taylor + s_a * ((r_e - taylor) * u).rem(e)
 
 
 def hermite_interpolants(numers: list, d: PolyElement) -> list:
@@ -1530,23 +1624,32 @@ def hermite_interpolants(numers: list, d: PolyElement) -> list:
         d: Common denominator (element of the coefficient ring).
 
     Returns:
-        List of interpolation polynomials (elements of the coefficient ring).
+        List of interpolation polynomials. They are elements of the
+        coefficient ring of d, extended by the generators required for the
+        reductions r_tau (see :class:`ExpMod`), and share a common ring.
     """
     P = d.ring
     if d.degree() <= 0:
         return [P.zero for _ in numers]
 
     exp_mod = ExpMod(d)
+    rs = {tau: exp_mod(tau) for numer in numers for tau in numer}
+
+    # all interpolants are returned in one common, possibly extended, ring
+    P1 = P
+    for r in rs.values():
+        P1 = P1.to_domain().unify(r.ring.to_domain()).ring
+    d1 = exp_mod.d.set_ring(P1)
+
     hs = []
     for numer in numers:
-        h = P.zero
+        h = P1.zero
         for tau, n_tau in numer.items():
-            h += n_tau * exp_mod(tau)
-        hs.append(h.rem(exp_mod.d))
+            h += n_tau.set_ring(P1) * rs[tau].set_ring(P1)
+        hs.append(h.rem(d1))
     return hs
 
 
-@lru_cache(maxsize=1024)
 def _exp_companion_column(tau, coeffs: tuple, prec: int) -> tuple:
     """
     First column of exp(tau * C), C being the companion matrix of the monic
@@ -1586,11 +1689,12 @@ class ExpModCoefficient(AtomicExpr):
     is_commutative = True
     is_number = False
 
-    __slots__ = ("_tau", "_coeffs", "_k", "_var", "_str")
+    __slots__ = ("_tau", "_coeffs", "_k", "_var", "_str", "_key")
 
     def __new__(cls, tau, coeffs, k: int, var: sp.Symbol = None):
         obj = AtomicExpr.__new__(cls)
         obj._str = None
+        obj._key = None
         obj._tau = sympify(tau)
         obj._coeffs = tuple(sympify(c) for c in coeffs)
         obj._k = int(k)
@@ -1631,11 +1735,36 @@ class ExpModCoefficient(AtomicExpr):
     def doit(self, **hints):
         return self
 
+    def sort_key(self, order=None):
+        """
+        Sort key based on the full representation including the modulus.
+
+        sympy's default for atoms sorts by ``str(self)``, which only shows an
+        abbreviated hash of the modulus (see :meth:`_sympystr`). Sorting by the
+        full representation keeps the order independent of the hash. The key
+        is cached as sorting happens very often.
+        """
+        if self._key is None:
+            full = "ExpMod({}, {}, {})".format(self._tau, self.modulus, self._k)
+            self._key = (self.class_key(), (1, (full,)), S.One.sort_key(), S.One)
+        return self._key
+
+    @property
+    def modulus_hash(self) -> str:
+        """
+        Short, deterministic identifier of the modulus (first 7 hex digits of
+        the SHA-1 hash of its coefficients, similar to abbreviated git commit
+        hashes). Python's built-in hash is not used as it is randomised per
+        process for strings.
+        """
+        content = ",".join(sp.srepr(c) for c in self._coeffs)
+        return hashlib.sha1(content.encode()).hexdigest()[:7]
+
     def _sympystr(self, printer):
-        # cached: sympy sorts atoms by str(), which happens very often
+        """ Compact form identifying the modulus by a short hash. """
         if self._str is None:
-            self._str = "ExpMod({}, {}, {})".format(
-                printer._print(self._tau), printer._print(self.modulus), self._k
+            self._str = "ExpMod({}, #{}, {})".format(
+                printer._print(self._tau), self.modulus_hash, self._k
             )
         return self._str
 
@@ -1676,7 +1805,9 @@ def lower_to_polynomial_matrix(mat, sym=None):
     opaque ExpModCoefficient atoms E_0, ..., E_m occurring in the coefficients
     are collected and the matrix is converted to ``K[E_0, ..., E_m][d]``,
     such that the atoms become polynomial generators over the ground
-    domain K of the supplied matrix.
+    domain K of the supplied matrix. If the atoms already are generators of
+    K (as produced by :meth:`QuasiPolynomialElement.to_entire`), no conversion
+    is necessary.
 
     Args:
         mat: DomainMatrix over a QuasiPolynomialRing.
@@ -1699,7 +1830,12 @@ def lower_to_polynomial_matrix(mat, sym=None):
 
     rows = [[e.to_ground() for e in row] for row in mat.to_ddm()]
     m = DomainMatrix(rows, mat.shape, P)
-    # return m
-    atoms = opaque_coefficient_atoms(m)
-    target = (ground[tuple(atoms)] if atoms else ground).poly_ring(sym)
+
+    # opaque atoms that are not yet generators of the ground domain (e.g. EX)
+    gens = set(getattr(ground, "symbols", ()))
+    atoms = [a for a in opaque_coefficient_atoms(m) if a not in gens]
+    if not atoms:
+        return m, sorted((g for g in gens if isinstance(g, ExpModCoefficient)),
+                         key=lambda a: (sp.default_sort_key(a.tau), a.index))
+    target = ground[tuple(atoms)].poly_ring(sym)
     return m.convert_to(target), atoms

@@ -113,6 +113,12 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
         q_num, den = solve_eq_system(a_mat, b_vec)
         q_e, _ = make_entire_vec(q_num, den)
 
+        # follow a possible extension of the coefficient ring
+        if q_e.domain != mat.domain:
+            dom = q_e.domain
+            mat, rem, quo = (x.convert_to(dom) for x in (mat, rem, quo))
+            rej_mat, c_mat = (x.convert_to(dom) for x in (rej_mat, c_mat))
+
         q_e = rej_mat * q_e
         rem = rem - c_mat * q_e
         quo = quo + q_e
@@ -166,7 +172,8 @@ def make_entire_vec(
 
     Returns:
         Tuple (e_vec, p_vec) with entire e_i = q_i - p_i and the corrections
-        p_i = h_i / D.
+        p_i = h_i / D. Their domain may be an extension of the domain of
+        num_vec (see :class:`~chimera.qpoly.ExpMod`).
     """
     if not den.is_monomial:
         raise ValueError(f"Denominator must be a monomial, {den}")
@@ -192,6 +199,17 @@ def make_entire_vec(
     # Hermite interpolants of all entries at once
     hs = hermite_interpolants(numers, d)
 
+    # the interpolants may live in an extended coefficient ring
+    P1 = hs[0].ring if hs else P.ring
+    if P1 != P.ring:
+        Q1 = num_vec.domain.extend(P1)
+        den = den.lift(Q1)
+        numers = [{tau: c.set_ring(P1) for tau, c in numer.items()} for numer in numers]
+        d = d.set_ring(P1)
+        P = Q1.domain
+    else:
+        Q1 = num_vec.domain
+
     e_vec = []
     p_vec = []
     for numer, h in zip(numers, hs):
@@ -201,8 +219,8 @@ def make_entire_vec(
         e_vec.append([den.new(e_numer, d, normalize=True)])
         p_vec.append([corr])
 
-    e_vec = DomainMatrix(e_vec, num_vec.shape, num_vec.domain)
-    p_vec = DomainMatrix(p_vec, num_vec.shape, num_vec.domain)
+    e_vec = DomainMatrix(e_vec, num_vec.shape, Q1)
+    p_vec = DomainMatrix(p_vec, num_vec.shape, Q1)
 
     return e_vec, p_vec
 
@@ -421,22 +439,56 @@ def check_col_degrees_on_diagonal(
     return True
 
 
-def eliminate_predictions_ur_post(mat: sp.Matrix ) -> tuple[sp.Matrix, sp.Matrix]:
+def eliminate_predictions_ur_post(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
     """
-    Eliminate all delays right of the main diagonal by postmultiplication
-    """
-    res = mat.copy()
-    r_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
-    for i in range(mat.shape[0]):
-        pivot = mat[i, i]
-        c_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
-        for j in range(i + 1, mat.shape[1]):
-            q, r = mat[i, j].element.div(pivot.element)
-            qs, p = q.to_entire()
-            c_mat[i, j] = -qs
+    Eliminate the predictions right of the main diagonal of an upper
+    triangular quasipolynomial matrix by postmultiplication.
 
-        r_mat = r_mat * c_mat
+    Proceeding from the last row upwards, each element right of the diagonal
+    is divided by the diagonal element of its row via quasipolynomial long
+    division, where the quotient is made entire (see
+    :meth:`~chimera.qpoly.QuasiPolynomialElement.to_entire`). Hence, the
+    elements are replaced by remainders free of shifts. As column i only has
+    nonzero entries in the rows k <= i, the operations of row i only modify
+    the rows above it, which are treated afterwards.
+
+    Args:
+        mat: Upper triangular DomainMatrix over a QuasiPolynomialRing whose
+            diagonal elements contain no shifts.
+
+    Returns:
+        Tuple (res, r_mat) with res = mat * r_mat. Their domain may be an
+        extension of the domain of mat by the generators required to lift
+        the poles of the quotients.
+    """
+    n = mat.shape[0]
+    res = mat.to_dense()
+    r_mat = DomainMatrix.eye(n, mat.domain).to_dense()
+    for i in range(n - 2, -1, -1):
+        pivot = res[i, i].element
+        quotients = {}
+        for j in range(i + 1, n):
+            w_ij = res[i, j].element
+            if not w_ij:
+                continue
+            q, _ = w_ij.div(pivot)
+            q, _ = q.to_entire()
+            quotients[j] = q
+        if not quotients:
+            continue
+
+        # unify the domain with the (possibly extended) one of the quotients
+        dom = res.domain
+        for q in quotients.values():
+            dom = dom.unify(q.ring)
+        if dom != res.domain:
+            res, r_mat = res.convert_to(dom), r_mat.convert_to(dom)
+
+        c_mat = DomainMatrix.eye(n, dom).to_dense()
+        for j, q in quotients.items():
+            c_mat[i, j] = -q.lift(dom)
         res = res * c_mat
+        r_mat = r_mat * c_mat
 
     return res, r_mat
 
