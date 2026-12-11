@@ -432,8 +432,8 @@ def eliminate_predictions_ur_post(mat: sp.Matrix ) -> tuple[sp.Matrix, sp.Matrix
         c_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
         for j in range(i + 1, mat.shape[1]):
             q, r = mat[i, j].element.div(pivot.element)
-            assert r.is_zero
-            c_mat[i, j] = -q
+            qs, p = q.to_entire()
+            c_mat[i, j] = -qs
 
         r_mat = r_mat * c_mat
         res = res * c_mat

@@ -520,6 +520,8 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def _qdiv(f, g):
         """
         Quasipolynomial long division
+
+        Warning this may result in qpolys that are not entire
         """
         if g.degree() > f.degree():
             raise ValueError("Ambiguous data: dividend has higher degree than divisor.")
@@ -550,10 +552,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 r = r - q_k * g
                 q = q + q_k
 
-        q_star, p = q.to_entire()
-        r_star = r + p * g
-
-        return q_star, r_star
+        return q, r
+        # q_star, p = q.to_entire()
+        # r_star = r + p * g
+        # return q_star, r_star
 
     def div(f, g):
         R = f.ring
