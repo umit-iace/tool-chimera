@@ -17,7 +17,7 @@ from sympy.polys.matrices.domainscalar import DomainScalar
 from sympy.polys.rings import PolyElement
 from sympy.utilities.iterables import ordered_partitions
 
-from .qpoly import QuasiPolynomialElement
+from .qpoly import ExpModCoefficient, QuasiPolynomialElement, QuasiPolynomialRing
 
 __all__ = [
     "check_singularities",
@@ -29,6 +29,9 @@ __all__ = [
     "substitute_non_state_terms",
     "build_hcf_state",
     "substitute_hcf_state",
+    "det_cofactor",
+    "specialize_generators",
+    "is_generically_regular",
 ]
 
 
@@ -77,9 +80,22 @@ def get_matrix_terms(mat, sym, subs: dict = None):
     return (l_cffs, l_degs), (t_cffs, t_degs)
 
 
+def _has_opaque_generators(domain) -> bool:
+    """ Check if any (nested) generator of domain is an ExpModCoefficient. """
+    seen = set()
+    while domain is not None and id(domain) not in seen:
+        seen.add(id(domain))
+        if any(isinstance(g, ExpModCoefficient) for g in getattr(domain, "symbols", ())):
+            return True
+        domain = getattr(domain, "domain", None)
+    return False
+
+
 def domain_matrix_from_flat_list(elements, shape):
-    e = elements[0]
-    if isinstance(e, DomainElement):
+    # the domain is determined by the first domain element, plain zeros (e.g.
+    # vanishing trailing coefficients) are converted into it
+    e = next((x for x in elements if isinstance(x, DomainElement)), None)
+    if e is not None:
         if isinstance(e, (PolyElement, QuasiPolynomialElement)):
             domain = e.ring
         elif isinstance(e, FracElement):
@@ -90,12 +106,19 @@ def domain_matrix_from_flat_list(elements, shape):
             domain = EX
         else:
             domain = e.domain
+        elements = [x if isinstance(x, DomainElement) else domain.convert(x)
+                    for x in elements]
         dm = DomainMatrix.from_list_flat(elements, shape, domain)
     else:
         # construct nested list
         rows, cols = shape
         elems_nested = [elements[i * cols: (i + 1) * cols] for i in range(rows)]
         dm = DomainMatrix.from_list_sympy(rows, cols, elems_nested, extension=True)
+
+    # opaque ExpMod generators have no free symbols, but conversion to
+    # sympy expressions would make all further computations expensive
+    if _has_opaque_generators(dm.domain):
+        return dm
 
     m = dm.to_Matrix()
     if not m.free_symbols:
@@ -208,19 +231,29 @@ def get_term(
         if isinstance(_np, PolyElement):
             (lcn, ldn), (tcn, tdn) = _handle_polyelement(_np)
             (lcd, ldd), (tcd, tdd) = _handle_polyelement(_dp)
+
+            # the coefficients are elements of the ground domain K of the
+            # polynomial ring, their ratio is computed in its fraction field
+            K = _np.ring.domain
+            F = K if K.is_Field else K.get_field()
+
+            def _div(a, b):
+                return F.quo(F.convert_from(a, K), F.convert_from(b, K))
         else:
             (lcn, ldn), (tcn, tdn) = _handle_poly(_np)
             (lcd, ldd), (tcd, tdd) = _handle_poly(_dp)
 
-        lc = lcn / lcd
+            def _div(a, b):
+                q = a / b
+                return q.cancel() if isinstance(q, sp.Expr) else q
+
+        lc = _div(lcn, lcd)
         ld = ldn - ldd
         if tdn == sp.S.NegativeInfinity:
             tdn = 0
         if tdd == sp.S.NegativeInfinity:
             tdd = 0
-        tc = tcn / tcd
-        if hasattr(tc, "cancel"):
-            tc = tc.cancel()
+        tc = _div(tcn, tcd) if tcn else tcn
         td = tdn - tdd
 
         return (lc, ld), (tc, td)
@@ -896,3 +929,144 @@ def show_matrix_degree(m: DomainMatrix):
         sp.Matrix(m.applyfunc(lambda x: x.degree().as_expr().evalf()).to_list()),
         wrap_line=False,
     )
+
+
+def det_cofactor(mat: DomainMatrix):
+    """
+    Determinant by cofactor expansion along the first row.
+
+    Only ring operations (no divisions) are required, which makes it suitable
+    for quasipolynomial rings where the fraction-free elimination used by
+    ``DomainMatrix.det`` requires expensive exact divisions. The cost grows
+    with n!, hence it is meant for small matrices.
+    """
+    n, m = mat.shape
+    if n != m:
+        raise ValueError("Matrix must be square")
+    K = mat.domain
+    a = mat.to_ddm()
+
+    def _det(rows, cols):
+        if len(rows) == 1:
+            return a[rows[0]][cols[0]]
+        r, rest = rows[0], rows[1:]
+        res = K.zero
+        for k, c in enumerate(cols):
+            if not a[r][c]:
+                continue
+            minor = _det(rest, cols[:k] + cols[k + 1:])
+            res = res + a[r][c] * minor if k % 2 == 0 else res - a[r][c] * minor
+        return res
+
+    return _det(list(range(n)), list(range(n)))
+
+
+def _opaque_generators(domain) -> list:
+    gens, seen = [], set()
+    while domain is not None and id(domain) not in seen:
+        seen.add(id(domain))
+        gens += [g for g in getattr(domain, "symbols", ()) if isinstance(g, ExpModCoefficient)]
+        domain = getattr(domain, "domain", None)
+    return gens
+
+
+def _specialize_domain(dom, point):
+    """ Domain with the generators in ``point`` removed. """
+    if isinstance(dom, QuasiPolynomialRing):
+        return QuasiPolynomialRing(_specialize_domain(dom.domain, point), dom.symbols)
+    if dom.is_PolynomialRing or dom.is_FractionField:
+        ground = _specialize_domain(dom.domain, point)
+        syms = [g for g in dom.symbols if g not in point]
+        if not syms:
+            return ground
+        return ground.poly_ring(*syms) if dom.is_PolynomialRing else ground.frac_field(*syms)
+    return dom
+
+
+def _specialize_poly(p, dom, new, point):
+    """ Substitute ``point`` into a PolyElement p of the polynomial ring dom. """
+    R = dom.ring
+    subs = [(g, R.domain.convert(point[s])) for g, s in zip(R.gens, R.symbols) if s in point]
+    if subs:
+        p = p.evaluate(subs)
+        if not isinstance(p, PolyElement):         # all generators substituted
+            return new.convert_from(p, dom.domain) if new != dom.domain else p
+        dom = p.ring.to_domain()
+    # remaining generators: substitute into the coefficients
+    if new.is_PolynomialRing or new.is_FractionField:
+        inner_new = new.domain
+        coeffs = {m: _specialize_elem(c, dom.domain, inner_new, point) for m, c in p.items()}
+        return new.ring.from_dict(coeffs) if new.is_PolynomialRing else \
+            new.field.from_dict(coeffs)
+    return p
+
+
+def _specialize_elem(x, dom, new, point):
+    if isinstance(dom, QuasiPolynomialRing):
+        P, P1 = dom.domain, new.domain
+        numer = {e: _specialize_elem(c, P, P1, point) for e, c in x._numer.items()}
+        denom = _specialize_elem(x._denom, P, P1, point)
+        return new.dtype(new, numer, denom, normalize=True)
+    if dom.is_PolynomialRing:
+        return _specialize_poly(x, dom, new, point)
+    if dom.is_FractionField:
+        R = dom.field.ring.to_domain()
+        Rn = _specialize_domain(R, point)
+        num = _specialize_poly(x.numer, R, Rn, point)
+        den = _specialize_poly(x.denom, R, Rn, point)
+        return new.quo(new.convert_from(num, Rn), new.convert_from(den, Rn))
+    return x
+
+
+def specialize_generators(mat: DomainMatrix, point: dict = None, seed: int = None,
+                          bound: int = 100):
+    """
+    Substitute rational values for the opaque ExpModCoefficient generators of
+    the domain of mat (at any nesting level, e.g. QQ(E), QQ[E][d] or
+    QQ[E][d]{sigma}).
+
+    Args:
+        mat: DomainMatrix.
+        point: Dict {generator: rational value}. Random integers from
+            [-bound, bound] are used for missing generators.
+        seed: Seed for the random values.
+
+    Returns:
+        Tuple (specialized matrix, point).
+    """
+    gens = _opaque_generators(mat.domain)
+    rng = rd.Random(seed)
+    point = dict(point or {})
+    for g in gens:
+        point.setdefault(g, sp.Rational(rng.randint(-bound, bound)))
+    new = _specialize_domain(mat.domain, point)
+    rows = [[_specialize_elem(x, mat.domain, new, point) for x in row]
+            for row in mat.to_ddm()]
+    return DomainMatrix(rows, mat.shape, new), point
+
+
+def is_generically_regular(mat: DomainMatrix, trials: int = 3, seed: int = 0) -> bool:
+    """
+    Check if det(mat) is nonzero as a function of the opaque ExpMod generators.
+
+    The generators are replaced by random integers and the determinant of the
+    result is computed exactly (cofactor expansion for quasipolynomial
+    matrices, fraction-free elimination otherwise). A nonzero value proves
+    that det(mat) does not vanish identically (Schwartz-Zippel), i.e. True is
+    always correct. If all trials yield zero, det(mat) vanishes identically
+    with high probability and False is returned.
+
+    Note:
+        Regularity "as a function of the generators" assumes that the opaque
+        coefficients are algebraically independent; it does not exclude that
+        the determinant vanishes for their actual values.
+    """
+    if not _opaque_generators(mat.domain):
+        det = det_cofactor(mat) if isinstance(mat.domain, QuasiPolynomialRing) else mat.det()
+        return bool(det)
+    for k in range(trials):
+        spec, _ = specialize_generators(mat, seed=seed + k)
+        det = det_cofactor(spec) if isinstance(spec.domain, QuasiPolynomialRing) else spec.det()
+        if det:
+            return True
+    return False
