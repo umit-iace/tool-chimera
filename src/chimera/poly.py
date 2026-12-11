@@ -477,6 +477,66 @@ def column_reduced_form(
     return m, u
 
 
+
+def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
+    """
+    Return (M U, U, cdegs) with M U column reduced.
+
+    U is unimodular over K[d] (K = fraction field of K0): det U is a nonzero
+    element of K0, i.e. a nonzero real constant.
+    """
+
+    def _deg(p):
+        return p.degree() if p else -1
+
+    R = m.domain                               # K0[d]
+    K0 = R.domain                              # QQ[E...]
+    d = R.gens[0]
+    rows, n = m.shape
+    M = [list(r) for r in m.to_dense().rep.to_ddm()]
+    U = [list(r) for r in DomainMatrix.eye(n, R).to_dense().rep.to_ddm()]
+    for _ in range(max_iter):
+        k = [max(_deg(M[i][j]) for i in range(rows)) for j in range(n)]
+        lc = [[M[i][j].coeff(d**k[j]) if k[j] >= 0 else K0.zero for j in range(n)]
+              for i in range(rows)]
+        L = DomainMatrix(lc, (rows, n), K0)
+        ns = L.nullspace()                     # fraction-free basis over K0
+        if verbose:
+            print("  k =", k, "max #terms in lccm:",
+                  max(len(x.terms()) for r in lc for x in r if x), flush=True)
+        if ns.shape[0] == 0:
+            return DomainMatrix(M, (rows, n), R), DomainMatrix(U, (n, n), R), k
+        a = ns.to_ddm()[0]
+        js = max((j for j in range(n) if a[j]), key=lambda j: k[j])
+        aj = R.ring.ground_new(a[js])
+
+        # col_js <- a_js col_js + sum_j a_j d^(k_js - k_j) col_j
+        for X, nr in ((M, rows), (U, n)):
+            for i in range(nr):
+                X[i][js] = aj * X[i][js]
+        for j in range(n):
+            if j == js or not a[j]:
+                continue
+            f = R.ring.ground_new(a[j]) * d**(k[js] - k[j])
+            for X, nr in ((M, rows), (U, n)):
+                for i in range(nr):
+                    X[i][js] += f * X[i][j]
+
+        # remove the content (gcd over K0 of all coefficients) of column js
+        g = K0.zero
+        for X, nr in ((M, rows), (U, n)):
+            for i in range(nr):
+                for c in X[i][js].coeffs():
+                    g = K0.gcd(g, c)
+                    if g == K0.one:
+                        break
+        if g != K0.one and g:
+            for X, nr in ((M, rows), (U, n)):
+                for i in range(nr):
+                    X[i][js] = X[i][js].quo_ground(g)
+    raise RuntimeError("no convergence")
+
+
 def random_poly_mat(n, m, order, c_min, c_max, p_gen):
     if isinstance(order, Iterable):
         assert len(order) == m
