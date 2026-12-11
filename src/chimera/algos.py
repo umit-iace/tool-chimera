@@ -99,7 +99,7 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
                 bl.append([rem[i, 0].element.TT()])
             else:
                 continue
-            rl.append([1 if i == j else 0 for j in range(row)])
+            rl.append([mat.domain.one if i == j else mat.domain.zero for j in range(row)])
 
         if not al:
             logger.debug("Remainder small enough")
@@ -229,8 +229,11 @@ def get_shift_reduction_transform(mat):
     l_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
     red_mat = mat.copy()
     for i in range(1, mat.shape[0]):
-        li_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
         qe, _ = qpldv(red_mat, i)
+        # follow a possible extension of the coefficient ring by the division
+        if qe.domain != red_mat.domain:
+            red_mat, l_mat = red_mat.convert_to(qe.domain), l_mat.convert_to(qe.domain)
+        li_mat = DomainMatrix.eye(mat.shape[0], domain=red_mat.domain)
         for j in range(i):
             li_mat[i, j] = -qe[j, 0].element
         red_mat = li_mat * red_mat

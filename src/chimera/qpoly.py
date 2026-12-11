@@ -1096,6 +1096,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         res = QuasiPolynomialElement._gcd_ground_denominator(P, polys, denom)
         if res is not None:
             return res
+        res = QuasiPolynomialElement._gcd_flattened(P, polys, denom)
+        if res is not None:
+            return res
 
         if denom.degree() > 0 and QuasiPolynomialElement._has_opaque_atoms(P, polys):
             res = QuasiPolynomialElement._gcd_by_trial_division(P, polys, denom)
@@ -1165,6 +1168,55 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             ))
         gcd = P.ring.from_dict({m: Kr.ground_new(c) for m, c in g.items()})
         return gcd, quotients
+
+    @staticmethod
+    def _gcd_flattened(poly_ring, polys: list, denom):
+        """
+        Fast path of :meth:`_coefficient_gcd` for coefficient rings
+        P = K[d] with K = k[E_1, ..., E_m], k = QQ or ZZ, whose elements
+        (including denom) contain the E_i.
+
+        sympy treats K[d] recursively, i.e. as polynomials in d with
+        coefficients in K, for which only the (slow) subresultant gcd is
+        available. In the flat ring k[E_1, ..., E_m, d] the much faster
+        heuristic gcd over ZZ is used instead.
+
+        Returns:
+            Tuple (gcd, [c / gcd for c in polys]), or None if not applicable.
+        """
+        P = poly_ring
+        K = P.domain
+        if not getattr(K, "is_PolynomialRing", False) or denom.degree() <= 0:
+            return None
+        k = K.domain
+        if not (k.is_QQ or k.is_ZZ):
+            return None
+
+        F = k.poly_ring(*(K.symbols + P.symbols)).ring     # k[E, d]
+        Kr = K.ring
+
+        def flatten(p):
+            return F.from_dict({e + m: q for m, c in p.items() for e, q in c.items()})
+
+        def unflatten(f):
+            n = len(K.symbols)
+            terms = defaultdict(dict)
+            for monom, q in f.items():
+                terms[monom[n:]][monom[:n]] = q
+            return P.ring.from_dict({m: Kr.from_dict(t) for m, t in terms.items()})
+
+        g = flatten(denom)
+        flat = [flatten(c) for c in polys]
+        for f in flat:
+            g = g.gcd(f)
+            if g.is_ground:
+                return P.one, polys
+
+        # keep the gcd a polynomial in d (it divides denom), normalised as in K[d]
+        gcd = unflatten(g)
+        if gcd.degree() <= 0:
+            return P.one, polys
+        return gcd, [unflatten(f.exquo(g)) for f in flat]
 
     @staticmethod
     def _exact_quotient(poly_ring, c, f):
@@ -1402,7 +1454,7 @@ class QuasiPolynomialRing(Ring):
                 isinstance(P, PolyRing) and P.is_element(element)
             ):
             return self.ground_new(element)
-        elif isinstance(element, K.dtype):
+        elif K.of_type(element):
             return self.ground_new(element)
         elif isinstance(element, str):
             raise NotImplementedError("parsing")
