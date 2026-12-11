@@ -199,7 +199,8 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         _hash = self._hash
         if _hash is None:
             self._hash = _hash = hash((self.ring,
-                                       frozenset((self._numer, self._denom))))
+                                       frozenset(self._numer.items()),
+                                       self._denom))
         return _hash
 
     def lift(self, ring) -> "QuasiPolynomialElement":
@@ -258,8 +259,13 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if not q2:
             return not q1
 
-        q1, q2 = q1._unified(q2)
-        q2 = q1.ring.convert(q2)
+        try:
+            q1, q2 = q1._unified(q2)
+            q2 = q1.ring.convert(q2)
+        except (CoercionFailed, UnificationFailed):
+            # not comparable (e.g. float('inf'), which sympy's
+            # Domain.__contains__ tests for), hence not equal
+            return False
         if q1._numer == q2._numer and q1._denom == q2._denom:
             return True
 
@@ -384,23 +390,46 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def __neg__(f):
         return f.neg()
 
+    # The binary operators return NotImplemented for operands that cannot be
+    # converted into the ring (e.g. a DomainMatrix), such that Python falls
+    # back to the reflected operation of the other operand (as for sympy's
+    # PolyElement).
+
     def __add__(f, g):
-        return f.add(g)
+        try:
+            return f.add(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __radd__(f, g):
-        return f.add(g)
+        try:
+            return f.add(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __sub__(f, g):
-        return f.sub(g)
+        try:
+            return f.sub(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __rsub__(f, g):
-        return f.neg().add(g)
+        try:
+            return f.neg().add(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __mul__(f, g):
-        return f.mul(g)
+        try:
+            return f.mul(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __rmul__(f, g):
-        return f.mul(g)
+        try:
+            return f.mul(g)
+        except CoercionFailed:
+            return NotImplemented
 
     def __divmod__(f, g):
         f, g = f._unified(g)
@@ -435,20 +464,38 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return g.exquo(f)
 
     def __pow__(self, n):
-        """ raise quasipolynomial to power `n` """
+        """
+        Raise quasipolynomial to the integer power ``n``.
+
+        Monomials c(s)/q(s) * sigma**tau may be raised to any integer power
+        (negative powers invert them, which is possible as c contains no
+        shifts), general quasipolynomials only to nonnegative powers.
+        """
+        if not isinstance(n, int):
+            raise TypeError(f"Integer exponent expected, got {n!r}")
         ring = self.ring
         if not n:
             if self:
                 return ring.one
             else:
                 raise ValueError("0**0")
-        elif len(self._numer) == 1:
-            monom, coeff = list(self._numer.items())[0]
-            p = ring.zero
-            p[monom * n] = coeff ** n
-            return p
-        else:
-            raise NotImplementedError("No general exponentiation supported")
+        if len(self._numer) == 1:
+            (monom, coeff), = self._numer.items()
+            if n > 0:
+                return self.new({monom * n: coeff**n}, self._denom**n, normalize=True)
+            return self.new({monom * n: self._denom**-n}, coeff**-n, normalize=True)
+        if n < 0:
+            raise ValueError("Only monomials can be raised to negative powers")
+
+        # binary exponentiation
+        result, base = ring.one, self
+        while True:
+            if n & 1:
+                result = result * base
+            n >>= 1
+            if not n:
+                return result
+            base = base * base
 
     def __str__(self):
         return str(
@@ -1046,6 +1093,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         factors of denom is used in that case.
         """
         P = poly_ring
+        res = QuasiPolynomialElement._gcd_ground_denominator(P, polys, denom)
+        if res is not None:
+            return res
+
         if denom.degree() > 0 and QuasiPolynomialElement._has_opaque_atoms(P, polys):
             res = QuasiPolynomialElement._gcd_by_trial_division(P, polys, denom)
             if res is not None:
@@ -1059,6 +1110,61 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if gcd == P.one:
             return gcd, polys
         return gcd, [P.exquo(c, gcd) for c in polys]
+
+    @staticmethod
+    def _gcd_ground_denominator(poly_ring, polys: list, denom):
+        """
+        Fast path of :meth:`_coefficient_gcd` for coefficient rings
+        P = K[d] with K = k[E_1, ..., E_m] a polynomial ring (e.g. the
+        generators introduced by :class:`ExpMod`) and a denominator in k[d].
+
+        Writing c = sum_e E^e c_e(d) with c_e in k[d], a polynomial g in k[d]
+        divides c iff it divides all c_e. As every divisor of the E-free denom
+        is E-free, gcd(denom, *polys) = gcd(denom, all c_e), which only
+        requires univariate gcds over k instead of a multivariate gcd over K.
+
+        Returns:
+            Tuple (gcd, [c / gcd for c in polys]), or None if not applicable.
+        """
+        P = poly_ring
+        K = P.domain
+        if not getattr(K, "is_PolynomialRing", False) or denom.degree() <= 0:
+            return None
+        if not all(c.is_ground for c in denom.values()):
+            return None                       # denom contains the E_i
+
+        k = K.domain
+        U = k.poly_ring(*P.symbols).ring      # k[d]
+        Kr = K.ring
+
+        g = U.from_dict({m: c.LC for m, c in denom.items()})
+        components = []                       # per poly: {E-monom: element of k[d]}
+        for c in polys:
+            comp = defaultdict(dict)
+            for d_monom, kc in c.items():
+                for e_monom, q in kc.items():
+                    comp[e_monom][d_monom] = q
+            comp = {e: U.from_dict(v) for e, v in comp.items()}
+            components.append(comp)
+            for v in comp.values():
+                if g.degree() > 0:
+                    g = g.gcd(v)
+
+        if g.degree() <= 0:
+            return P.one, polys
+
+        g = g.monic()
+        quotients = []
+        for comp in components:
+            terms = defaultdict(dict)
+            for e_monom, v in comp.items():
+                for d_monom, q in v.exquo(g).items():
+                    terms[d_monom][e_monom] = q
+            quotients.append(P.ring.from_dict(
+                {d_monom: Kr.from_dict(e_terms) for d_monom, e_terms in terms.items()}
+            ))
+        gcd = P.ring.from_dict({m: Kr.ground_new(c) for m, c in g.items()})
+        return gcd, quotients
 
     @staticmethod
     def _exact_quotient(poly_ring, c, f):
