@@ -1,6 +1,6 @@
 import pytest
 import sympy as sp
-from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed, pprint
+from sympy import EX, QQ, RR, ZZ, ExactQuotientFailed, pprint, Matrix
 from sympy.core.random import verify_numerically
 
 from chimera.qpoly import (

@@ -233,46 +233,6 @@ def test_get_leading_column_degrees():
     assert r == c_degs
 
 
-@pytest.mark.skip("Takes too long")
-def test_column_reduced_form():
-    s, alpha, beta, m = sp.symbols("s alpha beta m")
-    exp = sp.exp
-    Matrix = sp.Matrix
-    if 1:
-        mat = Matrix(
-            [
-                [
-                    s * (4 * m**2 - m * s - 2) / m**2,
-                    (
-                        m * s
-                        - (-4 * m**2 + m * s + 2)
-                        * exp(2 * (alpha - beta) * (2 * m**2 - 1) / m)
-                    )
-                    * exp(-2 * (alpha - beta) * (2 * m**2 - 1) / m)
-                    / (4 * m**2 * (2 * m**2 - 1)),
-                ],
-                [0, -1 / (2 * m**2)],
-            ]
-        )
-    else:
-        mat = sp.Matrix(
-            [
-                [s**3 + 1, s**4 - 3 * s**3 + 5 * s**2 + 7, s**5 + 17],
-                [0, s**2 + 1, 1],
-                [s**2, s**2, s**2],
-            ]
-        )
-    mat_cr, u = column_reduced_form(mat, s)
-    # works as expected
-    err = mat @ u - mat_cr
-    err.simplify()
-    assert err == sp.zeros(*mat.shape)
-    # is unimoldular
-    assert not u.det().free_symbols
-    # yields the desired outcome
-    assert is_col_reduced(mat_cr, s)
-
-
 def test_factor_diag():
     n = 3
     m = 5

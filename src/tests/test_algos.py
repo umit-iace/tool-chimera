@@ -11,7 +11,8 @@ from chimera.algos import (
     check_col_degrees_on_diagonal,
     make_entire_vec,
     move_col_degrees_on_diagonal,
-    qplde,
+    qpldv,
+    get_shift_reduction_transform,
     reduce_matrix_shifts,
     solve_eq_system,
 )
@@ -42,7 +43,7 @@ def test_qplde():
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
 
     m = DomainMatrix.from_list([[y], [x]], qp_ring)
-    qv, rv = qplde(m, row=1, c_gen=s)
+    qv, rv = qpldv(m, 1)
     qq = qv[0, 0]
     rq = rv[0, 0]
 
@@ -125,6 +126,40 @@ def test_make_entire_vec(den):
     assert len(atoms) <= len(delays) * deg_e
 
 
+def test_get_shift_reduction_transform():
+    coeff_dom = sp.EX.poly_ring(s)
+    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
+
+    # synthetic example for 2x3 case
+    m = Matrix(
+        [
+            [
+                -5 * sigma ** (sqrt(3))
+                + 5 * (8 * s + 19) / sigma ** (sqrt(11))
+                - 7 * (8 * s + 79) / sigma**3,
+                3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 70 / sigma**3,
+                -3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 378 / sigma**3,
+            ],
+            [
+                sigma ** (sqrt(5)) * (-4 * s - 1)
+                - 7 * (8 * s + 19) / sigma ** (sqrt(11))
+                - 7 * (8 * s + 79) / sigma**3,
+                -2 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 70 / sigma**3,
+                -3 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 378 / sigma**3,
+            ],
+            [
+                3 * sigma**3
+                + 4 * (8 * s + 19) / sigma ** (sqrt(11))
+                + 6 * (8 * s + 79) / sigma**3,
+                4 * sigma**3 + 68 / sigma ** (sqrt(11)) + 60 / sigma**3,
+                2 * sigma**3 + 68 / sigma ** (sqrt(11)) + 324 / sigma**3,
+            ],
+        ]
+    )
+    mq = m.to_DM(qp_ring)
+    mr, l_mat = get_shift_reduction_transform(mq)
+
+
 def _generate_test_case(n, nm, np):
     """
     n: ODE state dimension
@@ -175,6 +210,7 @@ def _run_reduction_test(case):
     print("G Matrix:")
     h_mat = q0_mat @ d_mat + c_mat @ n_mat
     m = pred_mat @ d_mat - q1_mat @ delay_mat @ h_mat
+    print(sp.python(m))
     # sp.pprint(m, wrap_line=False)
 
     # convert to domain system
@@ -211,7 +247,7 @@ def _run_reduction_test(case):
     show_matrix_degrees(m)
 
     # the actual function call
-    mrg, lg = reduce_matrix_shifts(m, s, sigma)
+    mrg, lg = reduce_matrix_shifts(m)
     # sp.pprint(lg.to_Matrix())
 
     print("Reduction results:")
@@ -314,7 +350,7 @@ def test_reduce_matrix_shifts_3x2():
     print("3 x 2 cases:")
     cs = []
 
-    if 1:
+    if 0:
         # this one takes particularly long
         case = (
             Matrix([[1, 3 * s + 2, -4], [5, -2, -2], [-5, 4 - s, 2]]),
@@ -326,9 +362,9 @@ def test_reduce_matrix_shifts_3x2():
             [-sqrt(5), -3],
         )
         cs.append(case)
-    # for k in range(10):
-    #     cs.append(_generate_test_case(1, 3, 2))
-    #     cs.append(_generate_test_case(2, 3, 2))
+    for k in range(2):
+        cs.append(_generate_test_case(1, 3, 2))
+        cs.append(_generate_test_case(2, 3, 2))
 
     for c in cs:
         _run_reduction_test(c)

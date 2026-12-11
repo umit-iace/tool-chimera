@@ -7,7 +7,7 @@ from typing import Callable
 
 import sympy as sp
 from sympy.core.function import AppliedUndef
-from sympy.core.random import seed, shuffle
+from sympy.core.random import shuffle
 from sympy.matrices import Matrix
 from sympy.polys.domains.domainelement import DomainElement
 from sympy.polys.domains.expressiondomain import EX
@@ -17,7 +17,7 @@ from sympy.polys.matrices.domainscalar import DomainScalar
 from sympy.polys.rings import PolyElement
 from sympy.utilities.iterables import ordered_partitions
 
-from .qpoly import QPoly, QuasiPolynomialElement
+from .qpoly import QuasiPolynomialElement
 
 __all__ = [
     "check_singularities",
@@ -749,26 +749,9 @@ def inverse_laplace_transform(expr: QuasiPolynomialElement, diff_sym, shift_sym,
     """
     Helper function to help sympy compute the inverse laplace transform
     """
-    if not isinstance(expr, QuasiPolynomialElement):
-        raise DeprecationWarning("This is no longer supported")
-        # extract the normalised common polynomial denominator
-        nrs, drs = expr.together(shift_sym).as_numer_denom()
-        drs_qp = QPoly(drs, shift_sym)
-        assert len(drs_qp.exponents()) == 1
-        d_lc = shift_sym ** drs_qp.degmax() * sp.Poly(drs_qp.LC(), diff_sym).LC()
-        nn = (nrs / d_lc).simplify()
-        dn = (drs / d_lc).simplify()
-
-        # verify
-        err = (nn / dn - expr).simplify()
-        assert err == 0
-
-        # collect the shifts
-        nn_qp = QPoly(nn, shift_sym)
-    else:
-        # extract the normalised common polynomial denominator
-        nn_qp, dn_p = expr.as_numer_denom()
-        dn = dn_p.as_expr()
+    # extract the normalised common polynomial denominator
+    nn_qp, dn_p = expr.as_numer_denom()
+    dn = dn_p.as_expr()
 
     # perform partial fraction decomposition of the common poles
     d_pfd = (1 / dn).apart()
