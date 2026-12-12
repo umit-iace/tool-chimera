@@ -101,7 +101,21 @@ def domain_matrix_from_flat_list(elements, shape):
         elif isinstance(e, FracElement):
             base_dom = e.field.domain
             syms = e.field.symbols
-            domain = base_dom.frac_field(*syms)
+            fracs = [x for x in elements if isinstance(x, FracElement)]
+            if all(x.numer.is_ground and x.denom.is_ground for x in fracs):
+                # constant fractions (e.g. leading coefficients) are lowered
+                # into the fraction field of the coefficient domain, such that
+                # they end up in the same domain regardless of how they were
+                # obtained
+                domain = base_dom if base_dom.is_Field else base_dom.get_field()
+                elements = [
+                    domain.quo(domain.convert_from(x.numer.LC, base_dom),
+                               domain.convert_from(x.denom.LC, base_dom))
+                    if isinstance(x, FracElement) else x
+                    for x in elements
+                ]
+            else:
+                domain = base_dom.frac_field(*syms)
         elif EX.of_type(e):
             domain = EX
         else:

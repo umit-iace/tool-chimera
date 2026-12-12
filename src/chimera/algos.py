@@ -31,6 +31,45 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
+def _extreme_degree(elements: list, func):
+    """ Largest (func=max) or smallest (func=min) shift exponent of the
+    nonzero elements, None if all elements vanish. """
+    degs = [e.degmax() if func is max else e.degmin() for e in elements if e]
+    return func(degs) if degs else None
+
+
+def _term_at(element, exp, domain):
+    """ Term of element at the shift exponent exp (zero if not present). """
+    if exp is None or not element or exp not in element._numer:
+        return domain.zero
+    return element.new({exp: element._numer[exp]}, element._denom)
+
+
+def qpld(x, y) -> tuple[sp.Matrix, sp.Matrix]:
+    """
+    Perform quasipolynomial long division
+
+    This function will compute quasipolynomials q and r
+    for a pair (x, y) such that the degreee of r = x - q * y will
+    be smaller than y.
+
+    Note:
+        Care is taken, such that the resulting components in
+        q and r remain entire functions.
+
+    Args:
+        x (QuasiPolynomialElement): Divident
+        y (QuasiPolynomialElement): Divisor
+
+    Returns:
+        Tuple (q,r) of quotient quasipolynomial and remainder.
+    """
+    q, r = x.div(y)
+    qs, p = q.to_entire()
+    rs = r + p * y
+    return qs, rs
+
+
 def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Perform vectorised quasipolynomial long division
@@ -85,6 +124,24 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
             compat_max.append(all(dmax))
             compat_min.append(all(dmin))
 
+        # Each pivot row j only contributes its terms at its own leading
+        # (trailing) degree w.r.t. the columns of the system, entries of lower
+        # (higher) degree enter as zero. Thus, the system matrix reads
+        # diag(sigma**d_j) * C with a shift-free C, its determinant is a
+        # monomial and so are the quotients. The neglected terms only yield
+        # remainder terms of lower degree, which are reduced in later
+        # iterations.
+        cols_max = [i for i in range(row) if compat_max[i]]
+        cols_min = [i for i in range(row) if compat_min[i]]
+        lead_deg = {
+            j: _extreme_degree([mat[j, i].element for i in cols_max], max)
+            for j in range(row) if compat_max[j]
+        }
+        trail_deg = {
+            j: _extreme_degree([mat[j, i].element for i in cols_min], min)
+            for j in range(row) if compat_min[j]
+        }
+
         al = []
         bl = []
         cl = []
@@ -92,10 +149,12 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
         for i in range(row):
             cl.append([mat[j, i].element for j in range(row)])
             if compat_max[i]:
-                al.append([mat[j, i].element.LT() for j in range(row) if compat_max[j]])
+                al.append([_term_at(mat[j, i].element, lead_deg[j], mat.domain)
+                           for j in range(row) if compat_max[j]])
                 bl.append([rem[i, 0].element.LT()])
             elif compat_min[i]:
-                al.append([mat[j, i].element.TT() for j in range(row) if compat_min[j]])
+                al.append([_term_at(mat[j, i].element, trail_deg[j], mat.domain)
+                           for j in range(row) if compat_min[j]])
                 bl.append([rem[i, 0].element.TT()])
             else:
                 continue

@@ -1862,7 +1862,10 @@ class ExpModCoefficient(AtomicExpr):
         return obj
 
     def _hashable_content(self):
-        return (self._tau, self._coeffs, self._k)
+        # sympy objects only (Tuple instead of tuple), as Basic.compare
+        # compares the entries pairwise and plain tuples of sympy numbers
+        # would yield BooleanAtoms instead of bools
+        return (self._tau, sp.Tuple(*self._coeffs), sp.Integer(self._k))
 
     def __getnewargs__(self):
         return (self._tau, self._coeffs, self._k, self._var)

@@ -11,7 +11,7 @@ from chimera.algos import (
     check_col_degrees_on_diagonal,
     make_entire_vec,
     move_col_degrees_on_diagonal,
-    qpldv,
+    qpld, qpldv,
     get_shift_reduction_transform,
     reduce_matrix_shifts,
     solve_eq_system,
@@ -24,6 +24,7 @@ from chimera.utils import (
     show_matrix_degree,
     show_matrix_degrees,
 )
+from tests.test_qpoly import sigma, s, qr
 
 # debugging
 lg = logging.getLogger("chimera.algos").setLevel(logging.DEBUG)
@@ -33,7 +34,7 @@ sigma = sp.Symbol("sigma", positive=True, real=True)
 s = sp.Symbol("s")
 
 
-def test_qplde():
+def test_qpldv():
     # scalar case
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
     y = -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4
@@ -214,7 +215,7 @@ def _run_reduction_test(case):
     # sp.pprint(m, wrap_line=False)
 
     # convert to domain system
-    coeff_dom = sp.EX.poly_ring(s)
+    coeff_dom = sp.QQ.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
     m = m.to_DM(qp_ring)
     show_matrix_degree(m)
@@ -349,7 +350,19 @@ def test_reduce_matrix_shifts_2x2():
 def test_reduce_matrix_shifts_3x2():
     print("3 x 2 cases:")
     cs = []
-
+    if 1:
+        case = (Matrix([
+            [5 - 2 * s, -2, 4],
+            [2 * s - 4, 5, 3],
+            [-1, -5, 3]]), Matrix([[0, 0, 0]]), Matrix([
+            [0],
+            [0]]), Matrix([
+            [-3, 10, -7],
+            [-3, -4, 0]]), Matrix([
+            [-4, 3],
+            [10, -6],
+            [-1, -6]]), [sqrt(7), 3, sqrt(11)], [-3, -sqrt(11)])
+        cs.append(case)
     if 0:
         # this one takes particularly long
         case = (
@@ -362,6 +375,7 @@ def test_reduce_matrix_shifts_3x2():
             [-sqrt(5), -3],
         )
         cs.append(case)
+
     for k in range(2):
         cs.append(_generate_test_case(1, 3, 2))
         cs.append(_generate_test_case(2, 3, 2))
@@ -519,3 +533,69 @@ def test_move_col_degrees_on_diagonal():
     for m in mats:
         dm = m.to_DM(qp_ring)
         _run_test(dm)
+
+
+def test_qpld():
+    xl = [
+        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
+        5 + 2 * sigma ** (-2 * sp.pi),
+        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
+        (-3 * s**2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
+        s * sigma ** sp.sqrt(5) + 1,
+        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5) + (s**2 + 2 * s) * sigma + 2 * s + 1,
+        5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
+        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1
+        + 5 * s
+        + (2 * s + 1) * sigma ** (-2 * sp.pi),
+    ]
+    yl = [
+        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
+        5 + 2 * sigma ** (-sp.pi),
+        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
+        -3 * s**3 + 29 * s**2 + 25 * s + 4,
+        (s**2 - 2) * sigma ** sp.sqrt(3) + 4,
+        (3 * s**4 + 2 * s**2) * sigma ** sp.sqrt(2)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1,
+        5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
+        (3 * s + 2 * s**3) * sigma ** sp.sqrt(2)
+        + (s**2 + 2 * s) * sigma
+        + 2 * s
+        + 1
+        + 5 * s
+        + (2 * s**2 + 1) * sigma ** (-sp.pi),
+    ]
+
+    for x, y in zip(xl, yl):
+        print(f"Dividing")
+        pprint(x, wrap_line=False)
+        print(f"by")
+        pprint(y, wrap_line=False)
+
+        xp = qr(x)
+        yp = qr(y)
+        qp, rp = qpld(xp, yp)
+        q = qp.as_expr()
+        r = rp.as_expr()
+
+        print(f"Quotient:")
+        pprint(q, wrap_line=False)
+        print(f"Remainder:")
+        pprint(r, wrap_line=False)
+
+        # check degrees of remainder
+        assert rp.is_entire
+        assert rp.degmax() <= yp.degmax()
+        assert rp.degree() <= yp.degree()
+
+        # check quotient
+        assert qp.is_entire
+
+        # check consistency
+        err = xp - qp * yp - rp
+        print(f"error: {err}")
+        assert err.is_zero
