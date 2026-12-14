@@ -41,7 +41,7 @@ def test_qpldv():
 
     # convert to domain system
     coeff_dom = sp.EX.poly_ring(s)
-    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
+    qp_ring = QuasiPolynomialRing(coeff_dom, sigma).with_shifts_of(x, y)
 
     m = DomainMatrix.from_list([[y], [x]], qp_ring)
     qv, rv = qpldv(m, 1)
@@ -85,11 +85,13 @@ def test_solve_eq_system_inconsistent():
 
 def test_solve_eq_system_qpoly():
     # monomial system as set up by qplde (leading terms)
-    qp_ring = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma)
-    a_mat = DomainMatrix.from_list(
-        [[(s**2 - 2) * sigma ** sp.sqrt(3), s * sigma], [0, (s + 1) * sigma**2]], qp_ring
+    a = [[(s**2 - 2) * sigma ** sp.sqrt(3), s * sigma], [0, (s + 1) * sigma**2]]
+    b = [[s * sigma ** sp.sqrt(5)], [3 * sigma**4]]
+    qp_ring = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma).with_shifts_of(
+        *[e for row in a + b for e in row]
     )
-    b_vec = DomainMatrix.from_list([[s * sigma ** sp.sqrt(5)], [3 * sigma**4]], qp_ring)
+    a_mat = DomainMatrix.from_list(a, qp_ring)
+    b_vec = DomainMatrix.from_list(b, qp_ring)
     x_num, den = solve_eq_system(a_mat, b_vec)
     assert a_mat * x_num == b_vec * DomainMatrix([[den]], (1, 1), qp_ring)
 
@@ -100,7 +102,6 @@ def test_solve_eq_system_qpoly():
 ])
 def test_make_entire_vec(den):
     coeff_dom = sp.EX.poly_ring(s)
-    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
 
     nums = [
         s * sigma ** sp.sqrt(5) + 1,
@@ -110,6 +111,7 @@ def test_make_entire_vec(den):
         s * (s - 2) * (s + 3) * sigma ** sp.sqrt(5),
         0,
     ]
+    qp_ring = QuasiPolynomialRing(coeff_dom, sigma).with_shifts_of(*nums, den)
     num_vec = DomainMatrix.from_list([[n] for n in nums], qp_ring)
     den_q = qp_ring(den)
 
@@ -157,7 +159,7 @@ def test_get_shift_reduction_transform():
             ],
         ]
     )
-    mq = m.to_DM(qp_ring)
+    mq = qp_ring.from_matrix(m)
     mr, l_mat = get_shift_reduction_transform(mq)
 
 
@@ -204,7 +206,7 @@ def _run_reduction_test(case):
     print(f"System predictions: {tau_m} ({[sp.N(t) for t in tau_m]})")
     print(f"System delays: {tau_p} ({[sp.N(t) for t in tau_p]})")
     print(
-        f"Original state dimensions {[(tm - tp, (tm - tp).evalf()) for tm, tp in zip(tau_m, tau_p)]}"
+        f"Original state dimensions {[(tm - tp, sp.N(tm - tp)) for tm, tp in zip(tau_m, tau_p)]}"
     )
     print(f"Original full state dim: {des_state_dim} ({des_state_dim.evalf()})")
 
@@ -217,7 +219,8 @@ def _run_reduction_test(case):
     # convert to domain system
     coeff_dom = sp.QQ.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    m = m.to_DM(qp_ring)
+    m = qp_ring.from_matrix(m)
+    qp_ring = m.domain
     show_matrix_degree(m)
     show_matrix_degrees(m)
 
@@ -345,10 +348,22 @@ def test_reduce_matrix_shifts_2x2():
         _run_reduction_test(c)
 
 
-# @pytest.mark.skip("Extensive Benchmark, takes quite long")
 def test_reduce_matrix_shifts_3x2():
     print("3 x 2 cases:")
     cs = []
+    if 1:
+        case = (Matrix([
+            [2, -3, -4],
+            [-4, 3, -4],
+            [3 - 4 * s, -3, 5]]), Matrix([[0, 0, 0]]), Matrix([
+            [0],
+            [0]]), Matrix([
+            [-6, -2, 5],
+            [-7, 1, -7]]), Matrix([
+            [-6, -5],
+            [7, -6],
+            [-2, 4]]), [sqrt(5), sqrt(7), 3], [-sqrt(5), -sqrt(11)])
+        cs.append(case)
     if 1:
         case = (Matrix([
             [5 - 2 * s, -2, 4],
@@ -530,7 +545,7 @@ def test_move_col_degrees_on_diagonal():
     coeff_dom = sp.EX.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
     for m in mats:
-        dm = m.to_DM(qp_ring)
+        dm = qp_ring.from_matrix(m)
         _run_test(dm)
 
 
@@ -575,6 +590,7 @@ def test_qpld():
         print(f"by")
         pprint(y, wrap_line=False)
 
+        qr = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma).with_shifts_of(x, y)
         xp = qr(x)
         yp = qr(y)
         qp, rp = qpld(xp, yp)

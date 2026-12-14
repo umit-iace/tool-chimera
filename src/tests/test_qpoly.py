@@ -22,6 +22,11 @@ a = sp.sqrt(2)
 b = sp.pi
 
 
+def qp(expr):
+    """ Element of expr in a ring whose shift lattice contains its shifts. """
+    return QuasiPolynomialElement.from_expr(qr.with_shifts_of(expr), expr)
+
+
 def case_0():
     # positive integer exponents
     f = sp.Integer(0)
@@ -140,7 +145,7 @@ def test_normalize_fraction():
 def test_from_expr():
     for c in [case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7]:
         for expr in c():
-            q = QuasiPolynomialElement.from_expr(qr, expr)
+            q = qp(expr)
             err = expr - q.as_expr()
             err = err.simplify()
             assert err == 0
@@ -159,14 +164,14 @@ def test_dict_from_expr():
 
 
 def test_add():
-    f = QuasiPolynomialElement.from_expr(qr, 0)
+    f = qp(0)
     f += 1
     assert f == 1
 
     for c in [case_0, case_1, case_2, case_3, case_4, case_5]:
         f, g = c()
-        fg = QuasiPolynomialElement.from_expr(qr, f)
-        gg = QuasiPolynomialElement.from_expr(qr, g)
+        fg = qp(f)
+        gg = qp(g)
         rg = fg + gg
         err = f + g - rg.as_expr()
         assert err.simplify() == 0
@@ -175,7 +180,7 @@ def test_add():
 def test_neg():
     for c in [case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7]:
         for expr in c():
-            a = QuasiPolynomialElement.from_expr(qr, expr)
+            a = qp(expr)
             am = -a
             assert am.as_expr().expand() == -a.as_expr().expand()
 
@@ -185,8 +190,8 @@ def test_sub():
         f, g = c()
         r = f - g
 
-        fg = QuasiPolynomialElement.from_expr(qr, f)
-        gg = QuasiPolynomialElement.from_expr(qr, g)
+        fg = qp(f)
+        gg = qp(g)
         rg = fg - gg
 
         err = r - rg.as_expr()
@@ -196,8 +201,8 @@ def test_sub():
 def test_mul():
     for c in [case_0, case_1, case_2, case_3, case_4, case_5]:
         f, g = c()
-        fg = QuasiPolynomialElement.from_expr(qr, f)
-        gg = QuasiPolynomialElement.from_expr(qr, g)
+        fg = qp(f)
+        gg = qp(g)
         rg = fg * gg
         err = f * g - rg.as_expr()
         assert err.simplify() == 0
@@ -220,14 +225,14 @@ def test_mul_coinciding_exponents(f, g):
     Several products f_i * g_j contributing to the same exponent must be
     summed exactly once; cancelled exponents must vanish.
     """
-    fq = QuasiPolynomialElement.from_expr(qr, f)
-    gq = QuasiPolynomialElement.from_expr(qr, g)
+    fq = qp(f)
+    gq = qp(g)
     f_numer, g_numer = dict(fq._numer), dict(gq._numer)
 
     rq = fq * gq
 
     # exact comparison with the expanded product
-    expected = QuasiPolynomialElement.from_expr(qr, sp.expand(f * g))
+    expected = qp(sp.expand(f * g))
     assert rq == expected
     assert sp.cancel(rq.as_expr() - f * g) == 0
 
@@ -242,8 +247,8 @@ def test_div():
     # scalar case (div ground)
     x = (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4)
     y = -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4
-    x = qr(x)
-    y = qr(y)
+    x = qp(x)
+    y = qp(y)
     z = x / y
     assert not z.is_entire
 
@@ -251,8 +256,8 @@ def test_div():
 def test_exquo():
     for c in [ case_0, case_1, case_2, case_3, case_4, case_5, case_6]:
         f, g = c()
-        fg = QuasiPolynomialElement.from_expr(qr, f)
-        gg = QuasiPolynomialElement.from_expr(qr, g)
+        fg = qp(f)
+        gg = qp(g)
         glm = gg.LM()
         rg = fg.exquo(glm)
         err = fg - glm * rg
@@ -268,7 +273,7 @@ def test_exquo():
 def test_as_numer_denom():
     for c in [case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7]:
         for expr in c():
-            xp = QuasiPolynomialElement.from_expr(qr, expr)
+            xp = qp(expr)
             num, den = xp.as_numer_denom()
             assert isinstance(num, QuasiPolynomialElement)
             assert num.denom == cd.one
@@ -281,7 +286,7 @@ def test_diff():
     for c in [ case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7 ]:
         for expr in c():
             expr_deriv = expr.subs(sigma, sp.exp(s))
-            qp_deriv = QuasiPolynomialElement.from_expr(qr, expr)
+            qp_deriv = qp(expr)
             for k in range(5):
                 expr_deriv = expr_deriv.diff(s)
                 qp_deriv = qp_deriv.diff(s)
@@ -324,7 +329,7 @@ def test_cached_poly():
 ])
 def test_hermite_interpolator(d):
     f, _ = case_6()
-    q = QuasiPolynomialElement.from_expr(qr, f / d)
+    q = qp(f / d)
     # no cancellation between f and d, nodes are the roots of d
     assert q.denom.degree() == sp.degree(d, s)
 
@@ -352,8 +357,12 @@ def test_DM():
         ],
         [0, 1]
     ])
-    dm = m.to_DM(qr)
+    dm = qr.from_matrix(m)
     print(dm)
+    # the ring states its generators, the shifts are stored as lattice keys
+    assert dm.domain.lattice.basis == (sp.log(2) / 4,)
+    assert dm.domain.gens[0].as_expr() == sigma ** (sp.log(2) / 4)
+    assert dm[0, 1].element._numer.keys() == {(-1,)}
 
 
 def test_to_entire():
@@ -367,7 +376,7 @@ def test_to_entire():
     )
     for expr in exprs:
         sp.pprint(expr)
-        q = QuasiPolynomialElement.from_expr(qr, expr)
+        q = qp(expr)
         qs, p = q.to_entire()
         sp.pprint(qs.as_expr(), wrap_line=False)
         assert qs._check_for_singularities()

@@ -11,7 +11,7 @@ from sympy.polys.matrices import DomainMatrix
 from sympy.polys.matrices.domainscalar import DomainScalar
 
 from .poly import column_reduced_form, echelon_form
-from .qpoly import QuasiPolynomialElement, hermite_interpolants
+from .qpoly import QuasiPolynomialElement, ShiftLattice, convert_poly, hermite_interpolants
 from .utils import (
     factor_diag_post,
     get_lccm,
@@ -40,9 +40,12 @@ def _extreme_degree(elements: list, func):
 
 def _term_at(element, exp, domain):
     """ Term of element at the shift exponent exp (zero if not present). """
-    if exp is None or not element or exp not in element._numer:
+    if exp is None or not element:
         return domain.zero
-    return element.new({exp: element._numer[exp]}, element._denom)
+    k = element._key_or_none(exp)
+    if k not in element._numer:
+        return domain.zero
+    return element.new({k: element._numer[k]}, element._denom)
 
 
 def qpld(x, y) -> tuple[sp.Matrix, sp.Matrix]:
@@ -254,12 +257,16 @@ def make_entire_vec(
     (tau_0, c_num), = den._numer.items()
     c_den = den._denom
     P = num_vec.domain.domain
+    ring = num_vec.domain
+    zk = ring.zero_key
 
     # q_i = num_i * c_den * sigma**(-tau_0) / (num_i.denom * c_num), unnormalised
+    # (numerators keyed by lattice keys)
     numers = []
     denoms = []
     for num in num_vec.flat():
-        numers.append({tau - tau_0: coeff * c_den for tau, coeff in num._numer.items()})
+        numers.append({ShiftLattice.sub(k, tau_0): coeff * c_den
+                       for k, coeff in num._numer.items()})
         denoms.append(num._denom * c_num)
 
     # common denominator D
@@ -270,15 +277,15 @@ def make_entire_vec(
     ]
 
     # Hermite interpolants of all entries at once
-    hs = hermite_interpolants(numers, d)
+    hs = hermite_interpolants(numers, d, ring.lattice)
 
     # the interpolants may live in an extended coefficient ring
     P1 = hs[0].ring if hs else P.ring
     if P1 != P.ring:
         Q1 = num_vec.domain.extend(P1)
         den = den.lift(Q1)
-        numers = [{tau: c.set_ring(P1) for tau, c in numer.items()} for numer in numers]
-        d = d.set_ring(P1)
+        numers = [{tau: convert_poly(c, P1) for tau, c in numer.items()} for numer in numers]
+        d = convert_poly(d, P1)
         P = Q1.domain
     else:
         Q1 = num_vec.domain
@@ -286,9 +293,11 @@ def make_entire_vec(
     e_vec = []
     p_vec = []
     for numer, h in zip(numers, hs):
-        corr = den.new({0: h}, d, normalize=True)
+        corr = den.new({zk: h}, d, normalize=True)
         e_numer = dict(numer)
-        e_numer[0] = e_numer.get(0, P.zero) - h
+        e_numer[zk] = e_numer.get(zk, P.zero) - h
+        if not e_numer[zk]:
+            del e_numer[zk]
         e_vec.append([den.new(e_numer, d, normalize=True)])
         p_vec.append([corr])
 
@@ -459,8 +468,12 @@ def homogenise_leading_shifts(mat, q_gen, mode):
         raise ValueError(f"Unknown mode {mode}")
 
     mean = sum(r_degs) / len(r_degs)
-    shifts = [mat.domain({mean - rd: 1}) for rd in r_degs]
-    l_mat = DomainMatrix.diag(shifts, mat.domain)
+    # the shifts by the mean degree are in general not in the lattice of mat
+    # (e.g. 1/3 of a lattice vector), hence the lattice is refined
+    ring = mat.domain.with_shifts([mean - rd for rd in r_degs])
+    mat = mat.convert_to(ring)
+    shifts = [ring({mean - rd: 1}) for rd in r_degs]
+    l_mat = DomainMatrix.diag(shifts, ring)
     mh = l_mat * mat
     # mh.simplify()
     return mh, l_mat

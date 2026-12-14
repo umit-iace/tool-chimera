@@ -250,9 +250,15 @@ def get_term(
             # polynomial ring, their ratio is computed in its fraction field
             K = _np.ring.domain
             F = K if K.is_Field else K.get_field()
+            # Raw elements of field domains (e.g. ANP of algebraic fields)
+            # carry no reference to their domain, hence they are returned as
+            # constant fractions in the polynomial generator, which
+            # domain_matrix_from_flat_list lowers into F again.
+            Fs = _np.ring.to_field() if K.is_Field else None
 
             def _div(a, b):
-                return F.quo(F.convert_from(a, K), F.convert_from(b, K))
+                q = F.quo(F.convert_from(a, K), F.convert_from(b, K))
+                return Fs.ground_new(q) if Fs is not None else q
         else:
             (lcn, ldn), (tcn, tdn) = _handle_poly(_np)
             (lcd, ldd), (tcd, tdd) = _handle_poly(_dp)
@@ -987,7 +993,8 @@ def _opaque_generators(domain) -> list:
 def _specialize_domain(dom, point):
     """ Domain with the generators in ``point`` removed. """
     if isinstance(dom, QuasiPolynomialRing):
-        return QuasiPolynomialRing(_specialize_domain(dom.domain, point), dom.symbols)
+        return QuasiPolynomialRing(_specialize_domain(dom.domain, point), dom.symbols,
+                                   lattice=dom.lattice)
     if dom.is_PolynomialRing or dom.is_FractionField:
         ground = _specialize_domain(dom.domain, point)
         syms = [g for g in dom.symbols if g not in point]

@@ -140,7 +140,7 @@ def test_get_term_qpoly():
         print("-" * 50)
 
         coeff_dom = sp.ZZ.poly_ring(s)
-        qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
+        qp_ring = QuasiPolynomialRing(coeff_dom, sigma).with_shifts_of(qp)
         qp = qp_ring(qp)
         tests = [qp.as_expr(), qp]
 
@@ -195,7 +195,7 @@ def test_get_leading_terms():
     )
     coeff_dom = sp.ZZ.poly_ring(s)
     qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    m = m.to_DM(qp_ring)
+    m = qp_ring.from_matrix(m)
 
     ans = sp.Matrix([[2, 1], [-sp.Rational(1, 2), 1]])
     assert get_leading_term_matrix(m, sigma)[0] == ans

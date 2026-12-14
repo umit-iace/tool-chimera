@@ -28,6 +28,9 @@ from sympy.printing.defaults import DefaultPrinting
 __all__ = [
     "QuasiPolynomialElement",
     "QuasiPolynomialRing",
+    "ShiftLattice",
+    "ExpValue",
+    "OpaqueAtom",
     "lower_to_polynomial_matrix",
     "opaque_coefficient_atoms",
 ]
@@ -123,15 +126,24 @@ class CachedPoly:
 
 
 class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
-    """Element of univariate quasipolynomial ring."""
+    """
+    Element of univariate quasipolynomial ring.
+
+    The element is stored as numerator dict {key: coefficient polynomial} and
+    a common denominator polynomial. The keys are the integer coordinates of
+    the shift exponents w.r.t. the basis of the ring's
+    :class:`ShiftLattice`, i.e. a key n denotes sigma**(sum_i n_i b_i). The
+    public interface (degmax, exponents, coeff_*, from_dict, ...) works with
+    the exponents themselves.
+    """
 
     __slots__ = (
         "ring",
         "_numer",
         "_denom",
         "_hash",
-        "_degmin",
-        "_degmax",
+        "_kmin",
+        "_kmax",
         "_poles",
         "_entire"
     )
@@ -169,13 +181,18 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         self._numer = numer
         self._denom = denom
         self._hash = None
-        self._degmin = None
-        self._degmax = None
+        self._kmin = None
+        self._kmax = None
         self._poles = None
         self._entire = None
 
     def new(self, numer, denom=None, normalize=True):
-        """Create a new quasi polynomial element in the same ring."""
+        """
+        Create a new quasi polynomial element in the same ring.
+
+        Note: ``numer`` is keyed by lattice keys (see :meth:`from_dict` for
+        exponents).
+        """
         return self.__class__(self.ring, numer, denom, normalize)
 
     def parent(self):
@@ -221,7 +238,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
             return f.lift(R), g.lift(R)
         if isinstance(g, PolyElement) and g.ring != f.ring.domain.ring:
             R = f.ring.extend(f.ring.domain.unify(g.ring.to_domain()))
-            return f.lift(R), g.set_ring(R.domain.ring)
+            return f.lift(R), convert_poly(g, R.domain.ring)
         return f, g
 
     def copy(self):
@@ -247,8 +264,8 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def as_expr(self):
         den_expr = self._denom.as_expr()
         rat_coeffs = {
-            exp: coeff.as_expr() / den_expr
-            for exp, coeff in self._numer.items()
+            self.ring.value(k): coeff.as_expr() / den_expr
+            for k, coeff in self._numer.items()
         }
         return self.dict_to_expr(rat_coeffs, *self.ring.symbols)
 
@@ -348,6 +365,12 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
     @classmethod
     def from_dict(cls, ring: Ring, exp_coeff_map: dict):
+        """
+        Create an element from a dict {shift exponent: coefficient}.
+
+        Raises:
+            CoercionFailed: If an exponent is not in the ring's shift lattice.
+        """
         P = ring.domain
         F = P.get_field()
 
@@ -361,11 +384,13 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 coeff  = F.from_sympy(coeff)
 
             coeff  = F.convert(coeff)
-            rat_coeffs[exp] = coeff
+            k = ring.key(exp)
+            rat_coeffs[k] = rat_coeffs[k] + coeff if k in rat_coeffs else coeff
         return cls.from_fraction_coefficients(ring, rat_coeffs)
 
     @classmethod
     def from_fraction_coefficients(cls, ring: Ring, coeffs: dict):
+        """ Create an element from a dict {key: FracElement}. """
         P = ring.domain
 
         if not coeffs:
@@ -481,9 +506,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                 raise ValueError("0**0")
         if len(self._numer) == 1:
             (monom, coeff), = self._numer.items()
+            k = ShiftLattice.scale(monom, n)
             if n > 0:
-                return self.new({monom * n: coeff**n}, self._denom**n, normalize=True)
-            return self.new({monom * n: self._denom**-n}, coeff**-n, normalize=True)
+                return self.new({k: coeff**n}, self._denom**n, normalize=True)
+            return self.new({k: self._denom**-n}, coeff**-n, normalize=True)
         if n < 0:
             raise ValueError("Only monomials can be raised to negative powers")
 
@@ -508,10 +534,11 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         if not P.of_type(g):
             raise TypeError("add_ground only allowed for elements from coefficient ring")
 
+        zk = f.ring.zero_key
         numer = dict(f._numer)
-        numer[0] = numer.get(0, P.zero) + P.convert(g)
-        if not numer[0]:
-            del numer[0]
+        numer[zk] = numer.get(zk, P.zero) + P.convert(g) * f._denom
+        if not numer[zk]:
+            del numer[zk]
 
         return f.new(numer, f._denom, normalize=False)
 
@@ -582,9 +609,10 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         P = ring.domain
         numer = {}
+        add = ShiftLattice.add
         for f_exp, f_coeff in f._numer.items():
             for g_exp, g_coeff in g._numer.items():
-                exp = f_exp + g_exp
+                exp = add(f_exp, g_exp)
 
                 # accumulate all contributions to the same exponent
                 coeff_new = numer.get(exp, P.zero) + f_coeff * g_coeff
@@ -602,23 +630,24 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         Warning this may result in qpolys that are not entire
         """
-        if g.degree() > f.degree():
+        L = f.ring.lattice
+        if f and L.compare(L.sub(g._lead_key(), g._trail_key()),
+                           L.sub(f._lead_key(), f._trail_key())) > 0:
             raise ValueError("Ambiguous data: dividend has higher degree than divisor.")
 
-        g_dmax = g.degmax()
-        g_dmin = g.degmin()
-        if g_dmax == g_dmin:
+        g_kmax = g._lead_key()
+        g_kmin = g._trail_key()
+        if g_kmax == g_kmin:
             q = f._monom_div(g)
             r = f.ring.zero
         else:
             q = f.ring.zero
             r = f
             while True:
-                r_dmax = r.degmax()
-                r_dmin = r.degmin()
-
-                max_done = r_dmax <= g_dmax
-                min_done = r_dmin >= g_dmin
+                if not r:
+                    break
+                max_done = L.compare(r._lead_key(), g_kmax) <= 0
+                min_done = L.compare(r._trail_key(), g_kmin) >= 0
 
                 if not max_done:
                     mode = "leading"
@@ -666,8 +695,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         g_den = g.denom
 
         denom = f.denom * g_coeff
+        sub = ShiftLattice.sub
         numer = {
-            exp - g_exp: coeff * g_den
+            sub(exp, g_exp): coeff * g_den
             for exp, coeff in f._numer.items()
         }
         return f.new(numer, denom, True)
@@ -768,7 +798,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
                     dense = [mp.mpf(0)] * (coeff.degree() + 1)
                     for (i,), c in coeff.terms():
                         dense[i] = to_mp(P.domain.to_sympy(c))
-                    res.append((to_mp(tau), dense))
+                    res.append((to_mp(self.ring.value(tau)), dense))
                 return res
 
             def poly_deriv(c, n, x):
@@ -821,7 +851,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         # the interpolant may require an extended coefficient ring
         f = self.lift(self.ring.extend(h.ring))
-        corr = f.new({0: h}, f.denom, normalize=False)
+        corr = f.new({f.ring.zero_key: h}, f.denom, normalize=False)
 
         entire = f - corr
         return entire, corr
@@ -833,10 +863,11 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         Raises:
             CoercionFailed: If self contains shifts or is not polynomial in d.
         """
-        if any(exp != 0 for exp in self._numer):
+        zk = self.ring.zero_key
+        if any(k != zk for k in self._numer):
             raise CoercionFailed(f"{self} contains shifts and cannot be lowered to K[d]")
         P = self.ring.domain
-        num = self._numer.get(S.Zero, P.zero)
+        num = self._numer.get(zk, P.zero)
         if not num:
             return P.zero
         den = self._denom
@@ -869,7 +900,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         Returns:
             Hermite interpolation polynomial (element of the coefficient ring).
         """
-        return hermite_interpolants([self._numer], self._denom)[0]
+        return hermite_interpolants([self._numer], self._denom, self.ring.lattice)[0]
 
     @staticmethod
     def dict_to_expr(exp_coeff_map: dict, *gens: sp.Symbol) -> sp.Expr:
@@ -927,75 +958,81 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
     def gen(self) -> sp.Symbol:
         return self.ring.symbols[0]
 
+    def _lead_key(self):
+        """ Key of the largest shift exponent (None for zero). """
+        if self._kmax is None and self._numer:
+            self._kmax = self.ring.lattice.max_key(self._numer)
+        return self._kmax
+
+    def _trail_key(self):
+        """ Key of the smallest shift exponent (None for zero). """
+        if self._kmin is None and self._numer:
+            self._kmin = self.ring.lattice.min_key(self._numer)
+        return self._kmin
+
     def degree(self) -> sp.Expr:
         return self.degmax() - self.degmin()
 
     def degmin(self) -> sp.Expr:
-        if self._degmin is None:
-            self._degmin = self._smin(self.exponents(), default=sp.S.Infinity)
-        return self._degmin
+        k = self._trail_key()
+        return sp.S.Infinity if k is None else self.ring.value(k)
 
     def degmax(self) -> sp.Expr:
-        if self._degmax is None:
-            self._degmax = self._smax(self.exponents(), default=sp.S.Infinity)
-        return self._degmax
-
-    def _smax(self, args, default=0):
-        m = None
-        for a in args:
-            if m is None or sp.assumptions.ask(a > m):
-                m = a
-        return default if m is None else m
-
-    def _smin(self, args, default=0):
-        m = None
-        for a in args:
-            if m is None or sp.assumptions.ask(a < m):
-                m = a
-        return default if m is None else m
+        k = self._lead_key()
+        return sp.S.Infinity if k is None else self.ring.value(k)
 
     def LT(self):
         """ Return the leading term """
-        dm = self.degmax()
-        return self.new({dm: self._numer[dm]}, self._denom)
+        k = self._lead_key()
+        return self.new({k: self._numer[k]}, self._denom)
 
     def TT(self):
         """ Return the trailing term """
-        dm = self.degmin()
-        return self.new({dm: self._numer[dm]}, self._denom)
+        k = self._trail_key()
+        return self.new({k: self._numer[k]}, self._denom)
 
     def LM(self):
         """ Return the leading monom """
-        return self.new({self.degmax(): 1})
+        return self.new({self._lead_key(): self.ring.domain.one})
 
     def TM(self):
         """Return the trailing monom"""
-        return self.new({self.degmin(): 1})
+        return self.new({self._trail_key(): self.ring.domain.one})
 
     def LC(self) -> sp.Expr:
         """Return the Leading coefficient"""
-        return self.coeff_fraction(self.degmax())
+        return self._coeff_fraction_key(self._lead_key())
 
     def TC(self) -> sp.Expr:
         """Return the Trailing coefficient"""
-        return self.coeff_fraction(self.degmin())
+        return self._coeff_fraction_key(self._trail_key())
 
     def exponents(self) -> list[sp.Expr]:
-        return list(self._numer.keys())
+        return [self.ring.value(k) for k in self._numer.keys()]
 
     def coefficients(self) -> list[tuple[sp.Expr, sp.Expr]]:
         return [self.coeff_pair(e) for e in self.exponents()]
 
+    def _key_or_none(self, exp):
+        try:
+            return self.ring.key(exp)
+        except CoercionFailed:
+            return None
+
     def coeff_numer(self, exp):
-        return self._numer.get(exp, self.ring.domain.zero)
+        return self._numer.get(self._key_or_none(exp), self.ring.domain.zero)
 
     def coeff_pair(self, exp):
-        return self._numer.get(exp, self.ring.domain.zero), self._denom
+        return self._numer.get(self._key_or_none(exp), self.ring.domain.zero), self._denom
 
     def coeff_fraction(self, exp):
         """ Return the coefficient of sigma**exp as reduced fraction. """
+        return self._coeff_fraction_key(self._key_or_none(exp))
+
+    def _coeff_fraction_key(self, key):
+        """ Return the coefficient of the key as reduced fraction. """
         P = self.ring.domain
-        numer = self._numer.get(exp, P.zero)
+        numer = self._numer.get(key, P.zero)
         denom = self._denom
         if numer and denom.degree() > 0:
             gcd, (numer,) = self._coefficient_gcd(P, [numer], denom)
@@ -1036,7 +1073,8 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
 
         numer_dx = {}
         for exp, coeff in f._numer.items():
-            c_dx = (coeff.diff(x_gen) + coeff * exp) * u - coeff * v
+            tau = f.ring.value(exp)
+            c_dx = (coeff.diff(x_gen) + coeff * tau) * u - coeff * v
             if c_dx:
                 numer_dx[exp] = c_dx
 
@@ -1047,16 +1085,16 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         g = ring.convert(g)
 
         if mode == "leading":
-            f_deg = f.degmax()
-            g_deg = g.degmax()
+            f_deg = f._lead_key()
+            g_deg = g._lead_key()
         elif mode == "trailing":
-            f_deg = f.degmin()
-            g_deg = g.degmin()
+            f_deg = f._trail_key()
+            g_deg = g._trail_key()
         else:
             raise ValueError("Invalid mode")
 
-        f_num = f.coeff_numer(f_deg)
-        g_num = g.coeff_numer(g_deg)
+        f_num = f._numer.get(f_deg, ring.domain.zero)
+        g_num = g._numer.get(g_deg, ring.domain.zero)
 
         if not g_num:
             raise ZeroDivisionError("zero pivot coefficient")
@@ -1064,7 +1102,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         quotient_num = f_num * g._denom
         quotient_den = g_num * f._denom
 
-        return f.new({f_deg - g_deg: quotient_num}, quotient_den, True)
+        return f.new({ShiftLattice.sub(f_deg, g_deg): quotient_num}, quotient_den, True)
 
     @staticmethod
     def normalize_fraction(poly_ring, numer: dict[sp.Expr, DomainElement], denom: DomainElement):
@@ -1374,6 +1412,280 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         return numer, denom
 
 
+def normalize_exponent(tau) -> sp.Expr:
+    """
+    Normal form of a shift exponent: logarithms of rational numbers are split
+    into logarithms of primes (e.g. log(10) -> log(2) + log(5)), such that
+    equal exponents have equal coefficients w.r.t. the remaining atoms.
+    """
+    tau = sympify(tau)
+
+    def _split(x):
+        q = sp.Rational(x.args[0])
+        res = S.Zero
+        for p, e in sp.factorint(q.p).items():
+            res += e * sp.log(p)
+        for p, e in sp.factorint(q.q).items():
+            res -= e * sp.log(p)
+        return res
+
+    tau = tau.replace(
+        lambda x: isinstance(x, sp.log) and x.args[0].is_Rational and x.args[0] > 0,
+        _split,
+    )
+    return sp.expand(tau)
+
+
+class ShiftLattice:
+    """
+    Lattice of all integer combinations of a set of shift exponents.
+
+    All lumped shifts occurring in a system are integer combinations of its
+    delays (cf. the generators Sigma in the paper). A basis b_1, ..., b_r of
+    this lattice yields the generators sigma**b_i of a quasipolynomial ring,
+    whose elements are stored w.r.t. the integer coordinates n of their
+    exponents tau = sum_i n_i b_i (the keys). Commensurate exponents
+    (e.g. log(2)/4 and log(2)/2) share a common basis element.
+
+    The exponents are decomposed w.r.t. the (assumed rationally independent)
+    atoms of their normal form (see :func:`normalize_exponent`), e.g.
+    3 + sqrt(5) -> {1: 3, sqrt(5): 1}.
+    """
+
+    _PREC = 60          # decimal digits of the basis values used for ordering
+
+    def __init__(self, exponents=()):
+        vecs = [self._coeff_vector(t) for t in exponents]
+        keys = sorted({k for v in vecs for k in v}, key=sp.default_sort_key)
+        self._keys = tuple(keys)
+        self._key_cache = {}
+        self._value_cache = {}
+        self._float_cache = {}
+        self._embeddings = {}
+
+        if not keys or not any(vecs):
+            self.basis = ()
+            self._W = None
+            self._scale = 1
+        else:
+            # integer generator matrix (columns), its HNF yields a lattice basis
+            scale = reduce(sp.ilcm, (c.q for v in vecs for c in v.values()), 1)
+            cols = [[v.get(k, 0) * scale for k in keys] for v in vecs if v]
+            from sympy.matrices.normalforms import hermite_normal_form
+            W = hermite_normal_form(sp.Matrix(cols).T)
+            self._W = W
+            self._scale = scale
+            self.basis = tuple(
+                sp.Add(*(W[i, j] / scale * k for i, k in enumerate(keys)))
+                for j in range(W.shape[1])
+            )
+        with mp.workdps(self._PREC):
+            self._basis_float = tuple(mp.mpf(sp.N(b, self._PREC)) for b in self.basis)
+
+    @staticmethod
+    def _coeff_vector(tau) -> dict:
+        terms = normalize_exponent(tau).as_coefficients_dict()
+        vec = {}
+        for k, c in terms.items():
+            if not c:
+                continue
+            if not sympify(c).is_Rational:
+                raise ValueError(f"Exponent {tau} has a non-rational coefficient {c}")
+            vec[k] = sp.Rational(c)
+        return vec
+
+    @property
+    def rank(self) -> int:
+        return len(self.basis)
+
+    def coefficient_domain(self):
+        """
+        Exact domain containing all exponents of the lattice (and thus all
+        polynomials in them): an algebraic number field for the algebraic
+        atoms (e.g. QQ<sqrt(5) + sqrt(7)>) with the transcendental atoms
+        (e.g. log(2), pi) as polynomial generators over it. Computed once.
+        """
+        dom = getattr(self, "_coeff_dom", None)
+        if dom is None:
+            atoms = [k for k in self._keys if k != 1]
+            alg = [a for a in atoms if a.is_algebraic]
+            trans = [a for a in atoms if not a.is_algebraic]
+            dom = construct_domain(alg, extension=True)[0] if alg else sp.QQ
+            if not (dom.is_QQ or dom.is_ZZ or dom.is_AlgebraicField):
+                dom = sp.EX
+            elif dom.is_ZZ:
+                dom = sp.QQ
+            if trans:
+                dom = dom[tuple(trans)]
+            self._coeff_dom = dom
+        return dom
+
+    @property
+    def zero(self) -> tuple:
+        """ Key of the exponent 0. """
+        return (0,) * self.rank
+
+    def coordinates(self, tau) -> tuple:
+        """
+        Integer coordinates n (the key) with tau = sum_i n_i * basis[i].
+
+        Raises:
+            ValueError: If tau is not an element of the lattice.
+        """
+        tau = sympify(tau)
+        res = self._key_cache.get(tau)
+        if res is not None:
+            return res
+        vec = self._coeff_vector(tau)
+        if any(k not in self._keys for k in vec):
+            raise ValueError(f"{tau} is not an element of the shift lattice {self}")
+        if self._W is None:
+            res = ()
+        else:
+            b = sp.Matrix([vec.get(k, 0) * self._scale for k in self._keys])
+            W = self._W
+            n = (W.T * W).solve(W.T * b)
+            if W * n != b or not all(x.is_integer for x in n):
+                raise ValueError(f"{tau} is not an element of the shift lattice {self}")
+            res = tuple(int(x) for x in n)
+        self._key_cache[tau] = res
+        return res
+
+    key = coordinates
+
+    def value(self, key: tuple) -> sp.Expr:
+        """ Exponent tau = sum_i key_i * basis[i]. """
+        res = self._value_cache.get(key)
+        if res is None:
+            res = sp.Add(*(n * b for n, b in zip(key, self.basis)))
+            self._value_cache[key] = res
+        return res
+
+    def _float(self, key: tuple):
+        res = self._float_cache.get(key)
+        if res is None:
+            with mp.workdps(self._PREC):
+                res = mp.fsum(n * b for n, b in zip(key, self._basis_float))
+            self._float_cache[key] = res
+        return res
+
+    def compare(self, k1: tuple, k2: tuple) -> int:
+        """
+        Compare the exponents of two keys, returns -1, 0 or 1.
+
+        Distinct keys denote distinct exponents (the basis is rationally
+        independent), hence only their order has to be determined. This is
+        done with high-precision values of the basis, an exact comparison is
+        used if these do not suffice.
+        """
+        if k1 == k2:
+            return 0
+        diff = self._float(k1) - self._float(k2)
+        if abs(diff) > mp.mpf(10) ** (-self._PREC // 2):
+            return 1 if diff > 0 else -1
+        d = self.value(k1) - self.value(k2)
+        return 1 if sp.ask(sp.Q.positive(d)) else -1
+
+    def max_key(self, keys):
+        res = None
+        for k in keys:
+            if res is None or self.compare(k, res) > 0:
+                res = k
+        return res
+
+    def min_key(self, keys):
+        res = None
+        for k in keys:
+            if res is None or self.compare(k, res) < 0:
+                res = k
+        return res
+
+    @staticmethod
+    def add(k1: tuple, k2: tuple) -> tuple:
+        return tuple(a + b for a, b in zip(k1, k2))
+
+    @staticmethod
+    def sub(k1: tuple, k2: tuple) -> tuple:
+        return tuple(a - b for a, b in zip(k1, k2))
+
+    @staticmethod
+    def scale(k: tuple, n: int) -> tuple:
+        return tuple(n * a for a in k)
+
+    def __contains__(self, tau):
+        try:
+            self.coordinates(tau)
+        except ValueError:
+            return False
+        return True
+
+    def contains_lattice(self, other: "ShiftLattice") -> bool:
+        return all(b in self for b in other.basis)
+
+    def embedding(self, other: "ShiftLattice"):
+        """
+        Map converting keys of this lattice into keys of the (larger) lattice
+        other, computed once per pair.
+
+        Raises:
+            ValueError: If this lattice is not contained in other.
+        """
+        if other == self:
+            return lambda k: k
+        M = self._embeddings.get(other)
+        if M is None:
+            M = self._embeddings[other] = tuple(other.coordinates(b) for b in self.basis)
+        zero = other.zero
+
+        def _map(k):
+            res = list(zero)
+            for n, col in zip(k, M):
+                if n:
+                    for i, c in enumerate(col):
+                        res[i] += n * c
+            return tuple(res)
+
+        return _map
+
+    def __eq__(self, other):
+        return isinstance(other, ShiftLattice) and self.basis == other.basis
+
+    def __hash__(self):
+        return hash((self.__class__.__name__, self.basis))
+
+    def __repr__(self):
+        return f"ShiftLattice({list(self.basis)})"
+
+    def union(self, other: "ShiftLattice") -> "ShiftLattice":
+        """ Smallest lattice containing both lattices. """
+        if other is None or other == self or self.contains_lattice(other):
+            return self
+        if other.contains_lattice(self):
+            return other
+        return ShiftLattice(self.basis + other.basis)
+
+
+class _LatticeOrder:
+    """
+    Monomial order of a :class:`QuasiPolynomialRing` that also carries its
+    shift lattice.
+
+    sympy's ``Domain.unify_composite`` (used e.g. for ``QQ.unify(ring)``)
+    rebuilds a composite domain as ``cls(domain, symbols, order)`` with the
+    order of the composite domain, i.e. this is the only way the lattice is
+    handed back to the ring's constructor.
+    """
+
+    __slots__ = ("order", "lattice")
+
+    def __init__(self, order, lattice):
+        self.order = order
+        self.lattice = lattice
+
+    def __call__(self, *args, **kwargs):
+        return self.order(*args, **kwargs)
+
+
 class QuasiPolynomialRing(Ring):
     """Domain for quasipolynomials"""
 
@@ -1388,7 +1700,7 @@ class QuasiPolynomialRing(Ring):
 
     dtype = QuasiPolynomialElement
 
-    def __init__(self, coefficient_ring, shift_symbol, order=lex):
+    def __init__(self, coefficient_ring, shift_symbol, order=lex, lattice=None):
         # Note: sympy's Domain.unify_composite constructs unified domains as
         # cls(K0.dom.unify(K1.dom), symbols, order). Hence ``dom`` is the
         # coefficient ring (as for PolynomialRing) and ``shift_symbol`` may
@@ -1404,22 +1716,96 @@ class QuasiPolynomialRing(Ring):
                 f"a single shift symbol are required."
             )
 
+        if isinstance(order, _LatticeOrder):
+            if lattice is None:
+                lattice = order.lattice
+            order = order.order
+        # lattice of the shift exponents, its basis b_i yields the generators
+        # sigma**b_i of the ring (see :class:`ShiftLattice`)
+        self.lattice = lattice if lattice is not None else ShiftLattice()
+
         self.domain = self.dom = coefficient_ring
         self.symbols = symbols
-        self.order = sp.polys.orderings.monomial_key(order)
+        self.order = _LatticeOrder(sp.polys.orderings.monomial_key(order), self.lattice)
 
     def __eq__(self, other):
         return (
             isinstance(other, QuasiPolynomialRing)
             and self.domain == other.domain
             and self.symbols == other.symbols
+            and self.lattice == other.lattice
         )
 
     def __hash__(self):
-        return hash((self.__class__.__name__, self.domain, self.symbols))
+        return hash((self.__class__.__name__, self.domain, self.symbols, self.lattice))
+
+    @property
+    def gens(self) -> tuple:
+        """ The generators sigma**b_i of the ring as ring elements. """
+        r = self.lattice.rank
+        P = self.domain
+        return tuple(
+            self.dtype(self, {tuple(int(i == j) for j in range(r)): P.one}, P.one, False)
+            for i in range(r)
+        )
+
+    @property
+    def zero_key(self) -> tuple:
+        """ Key of the exponent 0, i.e. of the shift-free terms. """
+        return self.lattice.zero
+
+    def key(self, exp) -> tuple:
+        """
+        Key (lattice coordinates) of the shift exponent ``exp``.
+
+        Raises:
+            CoercionFailed: If exp is not an element of the shift lattice.
+        """
+        try:
+            return self.lattice.coordinates(exp)
+        except ValueError as e:
+            raise CoercionFailed(
+                f"{e}. Use with_shifts() or from_matrix() to obtain a ring "
+                f"whose lattice contains all required shifts."
+            ) from None
+
+    def value(self, key: tuple) -> sp.Expr:
+        """ Shift exponent of the key ``key``. """
+        return self.lattice.value(key)
+
+    def with_shifts(self, exponents) -> "QuasiPolynomialRing":
+        """
+        Ring whose shift lattice contains the given exponents (and the current
+        lattice). Typically called once with all shifts of the system, e.g.
+        the exponents of the input parametrisation.
+        """
+        lattice = self.lattice.union(ShiftLattice(list(exponents)))
+        if lattice == self.lattice:
+            return self
+        return self.__class__(self.domain, self.symbols, lattice=lattice)
+
+    def with_shifts_of(self, *exprs) -> "QuasiPolynomialRing":
+        """ Ring whose shift lattice contains all shifts of the expressions. """
+        exps = set()
+        for expr in exprs:
+            exps |= set(QuasiPolynomialElement.dict_from_expr(expr, self).keys())
+        return self.with_shifts(exps)
+
+    def from_matrix(self, mat) -> DomainMatrix:
+        """
+        Convert a matrix into a ring with the shift lattice spanned by all
+        shifts occurring in it (and the current lattice).
+        """
+        if isinstance(mat, DomainMatrix):
+            if isinstance(mat.domain, QuasiPolynomialRing):
+                return mat.convert_to(self.unify(mat.domain))
+            mat = mat.to_Matrix()
+        ring = self.with_shifts_of(*[e for e in mat if e != 0])
+        return mat.to_DM(ring)
 
     def __str__(self):
-        return str(self.domain) + "{" + ",".join(map(str, self.symbols)) + "}"
+        gens = ", ".join(f"{self.symbols[0]}**({b})" for b in self.lattice.basis)
+        return f"{self.domain}{{{gens}}}" if gens else f"{self.domain}{{{self.symbols[0]}}}"
 
     @property
     def zero(self):
@@ -1427,7 +1813,7 @@ class QuasiPolynomialRing(Ring):
 
     @property
     def one(self):
-        return self.dtype(self, {0: self.domain.one})
+        return self.dtype(self, {self.zero_key: self.domain.one})
 
     def characteristic(self):
         return self.domain.characteristic()
@@ -1441,7 +1827,7 @@ class QuasiPolynomialRing(Ring):
 
     def ground_new(self, coeff):
         coeff = self.domain_new(coeff)
-        return self.dtype(self, {0: coeff}, self.domain.one, False)
+        return self.dtype(self, {self.zero_key: coeff}, self.domain.one, False)
 
     def ring_new(self, element):
         P = self.domain
@@ -1496,9 +1882,13 @@ class QuasiPolynomialRing(Ring):
             return a
         if K1.symbols != K0.symbols:
             return K1.from_sympy(K0.to_sympy(a))
+        try:
+            emb = K0.lattice.embedding(K1.lattice)
+        except ValueError:
+            return None                       # lattice not contained
         P1, P0 = K1.domain, K0.domain
-        numer = {exp: P1.convert_from(c, P0) for exp, c in a._numer.items()}
-        denom = P1.convert_from(a._denom, P0)
+        numer = {emb(k): convert_poly(c, P1.ring) for k, c in a._numer.items()}
+        denom = convert_poly(a._denom, P1.ring)
         return K1.dtype(K1, numer, denom, normalize=False)
 
     def unify(K0, K1, symbols=None):
@@ -1506,9 +1896,10 @@ class QuasiPolynomialRing(Ring):
         Unify with another domain.
 
         Two quasipolynomial rings in the same shift symbol are unified by
-        unifying their coefficient rings, e.g. QQ[d]{sigma} and
-        QQ[log(2)][d]{sigma} yield QQ[log(2)][d]{sigma}. Domains that can be
-        embedded into the coefficient ring are unified with the latter.
+        unifying their coefficient rings (e.g. QQ[d]{sigma} and
+        QQ[log(2)][d]{sigma} yield QQ[log(2)][d]{sigma}) and their shift
+        lattices. Domains that can be embedded into the coefficient ring are
+        unified with the latter.
         """
         if symbols is not None:
             return super().unify(K1, symbols)
@@ -1517,11 +1908,12 @@ class QuasiPolynomialRing(Ring):
                 return K0
             if K0.symbols != K1.symbols:
                 raise UnificationFailed(f"Cannot unify {K0} with {K1}")
-            return K0.__class__(K0.domain.unify(K1.domain), K0.symbols)
+            lattice = K0.lattice.union(K1.lattice)
+            return K0.__class__(K0.domain.unify(K1.domain), K0.symbols, lattice=lattice)
         P = K0.domain.unify(K1)
         if P == K0.domain:
             return K0
-        return K0.__class__(P, K0.symbols)
+        return K0.__class__(P, K0.symbols, lattice=K0.lattice)
 
     def extend(self, P) -> "QuasiPolynomialRing":
         """ Quasipolynomial ring with the (larger) coefficient ring P. """
@@ -1529,7 +1921,7 @@ class QuasiPolynomialRing(Ring):
             P = P.to_domain()
         if P == self.domain:
             return self
-        return self.__class__(P, self.symbols)
+        return self.__class__(P, self.symbols, lattice=self.lattice)
 
     def to_domain(self):
         return self
@@ -1667,23 +2059,87 @@ def chop_poly(p, tol):
     return ring.from_dict(d)
 
 
+@lru_cache(maxsize=None)
+def _generator_positions(src: tuple, dst: tuple) -> tuple:
+    """ Positions of the generators src within dst (cached per pair). """
+    pos = {g: i for i, g in enumerate(dst)}
+    return tuple(pos[g] for g in src)
+
+
+def convert_poly(p: PolyElement, R1: PolyRing) -> PolyElement:
+    """
+    Convert p into the ring R1, which has the same generators as p.ring but a
+    possibly larger ground domain (e.g. QQ[E_1][d] -> QQ[E_1, E_2][d]).
+
+    Equivalent to ``p.set_ring(R1)``. However, if the ground domains are
+    polynomial rings, sympy looks up the position of every generator for every
+    term, comparing the (expensive) opaque ExpMod generators each time. Here,
+    the positions are computed once per pair of ground domains.
+    """
+    R0 = p.ring
+    if R0 == R1:
+        return p
+    K0, K1 = R0.domain, R1.domain
+    if R0.symbols != R1.symbols or not K1.is_PolynomialRing:
+        return p.set_ring(R1)
+
+    Kr = K1.ring
+    if K0.is_PolynomialRing and K0.domain == K1.domain:
+        idx = _generator_positions(K0.symbols, K1.symbols)
+        n1 = len(K1.symbols)
+
+        def conv(c):
+            terms = {}
+            for m, q in c.items():
+                nm = [0] * n1
+                for i, e in zip(idx, m):
+                    nm[i] = e
+                terms[tuple(nm)] = q
+            return Kr.from_dict(terms)
+    elif K0 == K1.domain:
+        conv = Kr.ground_new
+    else:
+        return p.set_ring(R1)
+
+    return R1.from_dict({m: conv(c) for m, c in p.items()})
+
+
 class ExpMod:
     """
     Reduction r_tau = exp(tau*s) mod d for a fixed monic polynomial d, i.e. the
     Hermite interpolant of exp(tau*s) at the roots of d.
 
-    With d = s^a * e, gcd(s^a, e) = 1:
+    Root form (used if a shift lattice is given and d has rational
+    coefficients and at least one rational root): with the factorisation
+    d = prod_j (s - lam_j)^m_j * R over QQ (R without rational roots),
+
+    - mod (s - lam)^m : exp(tau*lam) * sum_{k<m} tau^k (s - lam)^k / k!
+                        (exact), where exp(tau*lam) = prod_i w_i^n_i is a
+                        monomial in the generators w_i = exp(+-lam*b_i)
+                        (:class:`ExpValue`) for the lattice basis b_i and the
+                        key n of tau,
+    - mod R           : opaque atoms (see below),
+
+    combined by the Chinese remainder theorem. Thus, a rational root requires
+    2*rank generators in total instead of m new ones per exponent, and the
+    relations exp((tau + tau')*s) = exp(tau*s) * exp(tau'*s) are preserved.
+
+    Opaque form (otherwise): with d = s^a * e, gcd(s^a, e) = 1,
 
     - mod s^a  : truncated Taylor series sum_{k<a} tau^k s^k / k! (exact),
     - mod e    : sum_k E_k s^k with opaque atoms E_k = [exp(tau*C_e)]_{k,0},
                  C_e being the companion matrix of e,
 
     combined by the Chinese remainder theorem. Everything depending on d only
-    (splitting, coefficients of e, CRT inverse) is computed once, the results
+    (splitting, coefficients, CRT idempotents) is computed once, the results
     are cached per delay.
     """
 
-    def __init__(self, d: PolyElement):
+    def __init__(self, d: PolyElement, lattice: "ShiftLattice" = None):
+        # with a lattice, the reductions are requested and cached by the
+        # lattice keys of the exponents, otherwise by the exponents themselves
+        self.lattice = lattice
+        self._atom_cache = {}
         P = self.ring = d.ring
         K = P.domain
         s = P.gens[0]
@@ -1706,12 +2162,122 @@ class ExpMod:
             self.u = u.quo_ground(g.LC)
 
         self._cache = {}
+        self._root_rings = {}
+        self._blocks = self._init_root_blocks() if lattice is not None else None
 
-    def __call__(self, tau) -> PolyElement:
-        tau = sympify(tau)
-        r = self._cache.get(tau)
+    def _init_root_blocks(self):
+        """
+        CRT blocks of d for the root form, or None if it is not applicable
+        (d with non-rational coefficients or without rational roots).
+        """
+        P = self.ring
+        K = P.domain
+        var = P.symbols[0]
+        if not all(K.to_sympy(c).is_Rational for c in self.d.coeffs()):
+            return None
+
+        dq = sp.Poly(self.d.as_expr(), var, domain=sp.QQ)
+        _, factors = dq.factor_list()
+        roots = [(-f.nth(0) / f.nth(1), m) for f, m in factors if f.degree() == 1]
+        if not roots:
+            return None
+        rest = sp.Poly(1, var, domain=sp.QQ)
+        for f, m in factors:
+            if f.degree() > 1:
+                rest *= f**m
+
+        blocks = []
+        moduli = [(("root", lam, m), sp.Poly((var - lam)**m, var, domain=sp.QQ))
+                  for lam, m in roots]
+        if rest.degree() > 0:
+            rest = rest.monic()
+            moduli.append((("opaque", tuple(rest.all_coeffs())), rest))
+        for info, M in moduli:
+            N = sp.Poly(sp.quo(dq, M), var, domain=sp.QQ)
+            # idempotent: c = 1 mod M, c = 0 mod d / M
+            c = (N * sp.Poly(sp.invert(N.as_expr(), M.as_expr(), var), var, domain=sp.QQ)).rem(dq)
+            blocks.append((info, c))
+        return blocks
+
+    def _root_ring(self, lam) -> PolyRing:
+        """
+        Coefficient ring for the root lam: the ring of d extended by the
+        coefficient domain of the lattice (exponents) and the generators
+        exp(+-lam*b_i). Computed once per root.
+        """
+        P1 = self._root_rings.get(lam)
+        if P1 is None:
+            P = self.ring
+            Kt = self.lattice.coefficient_domain()
+            atoms = () if lam == 0 else tuple(
+                ExpValue(sgn * lam * b) for b in self.lattice.basis for sgn in (1, -1)
+            )
+            if Kt.is_PolynomialRing:
+                Kc = Kt.domain[tuple(Kt.symbols) + atoms] if atoms else Kt
+            else:
+                Kc = Kt[atoms] if atoms else Kt
+            P1 = self._root_rings[lam] = P.clone(domain=P.domain.unify(Kc))
+        return P1
+
+    def _root_reduction(self, key, tau, lam, m) -> PolyElement:
+        """ exp(tau*s) mod (s - lam)^m in the root form. """
+        P1 = self._root_ring(lam)
+        K1 = P1.domain
+        s = P1.gens[0]
+        x = s - P1.ground_new(K1.from_sympy(sympify(lam)))
+        t = P1.ground_new(K1.from_sympy(tau))
+
+        # sum_{k<m} tau^k (s - lam)^k / k!
+        taylor, term, xk = P1.zero, P1.one, P1.one
+        for k in range(m):
+            taylor += term * xk
+            term = term * t * P1.ground_new(K1.convert(sp.QQ(1, k + 1)))
+            xk = xk * x
+
+        if lam == 0:
+            return taylor
+        # exp(tau*lam) = prod_i exp(sign(n_i)*lam*b_i)^|n_i|
+        w = P1.one
+        for b, n in zip(self.lattice.basis, key):
+            if n:
+                g = K1.from_sympy(ExpValue((1 if n > 0 else -1) * lam * b))
+                w = w * P1.ground_new(g) ** abs(n)
+        return w * taylor
+
+    def _compute_root_form(self, key, tau) -> PolyElement:
+        pieces = []
+        for info, c in self._blocks:
+            if info[0] == "root":
+                _, lam, m = info
+                r = self._root_reduction(key, tau, lam, m)
+            else:
+                r = self._opaque_atoms(tau, info[1])
+            pieces.append((r, c))
+
+        Pf = self.ring
+        for r, _ in pieces:
+            Pf = Pf.to_domain().unify(r.ring.to_domain()).ring
+        res = Pf.zero
+        for r, c in pieces:
+            cf = Pf.from_dict({m: v for m, v in c.as_dict().items()}, sp.QQ)
+            res += convert_poly(r, Pf) * cf
+        return res.rem(convert_poly(self.d, Pf))
+
+    def __call__(self, key) -> PolyElement:
+        """
+        r_tau = exp(tau*s) mod d for the exponent tau with the lattice key
+        ``key`` (or for the exponent ``key`` itself if no lattice is given).
+        """
+        r = self._cache.get(key)
         if r is None:
-            r = self._cache[tau] = self._compute(tau)
+            tau = self.lattice.value(key) if self.lattice is not None else sympify(key)
+            if tau.is_zero:
+                r = self.ring.one
+            elif self._blocks is not None:
+                r = self._compute_root_form(key, tau)
+            else:
+                r = self._compute(tau)
+            self._cache[key] = r
         return r
 
     def _compute(self, tau) -> PolyElement:
@@ -1725,51 +2291,76 @@ class ExpMod:
         that these generators are algebraically independent.
         """
         P = self.ring
-        var = P.symbols[0]
 
         if tau.is_zero:
             return P.one
 
         taylor_c = [tau**k / sp.factorial(k) for k in range(self.a)]
-        atoms = [
-            ExpModCoefficient(tau, self.e_coeffs, k, var)
-            for k in range(max(self.e.degree(), 0))
-        ]
-        # extend the ground domain K of P by the required generators, e.g.
-        # QQ[s] -> QQ[log(2), ExpMod(...)][s] (keeps the arithmetic exact)
-        K_c, _ = construct_domain([c for c in taylor_c + atoms if not c.is_zero])
-        P1 = P.clone(domain=P.domain.unify(K_c))
+        if self.e.degree() > 0:
+            r_e = self._opaque(tau)
+            P1 = r_e.ring
+        else:
+            r_e = None
+            P1 = P
+
+        # exact Taylor part, extend the ground domain by its coefficients
+        if taylor_c:
+            K_c, _ = construct_domain([c for c in taylor_c if not c.is_zero])
+            P1 = P1.clone(domain=P1.domain.unify(K_c))
+            r_e = convert_poly(r_e, P1) if r_e is not None else None
         K1 = P1.domain
         s = P1.gens[0]
-
-        # exact Taylor part
         taylor = P1.zero
         for k, c in enumerate(taylor_c):
             taylor += K1.from_sympy(c) * s**k
 
-        if not atoms:
+        if r_e is None:
             return taylor
-
-        # opaque part
-        r_e = P1.zero
-        for k, c in enumerate(atoms):
-            r_e += K1.from_sympy(c) * s**k
 
         if not self.a:
             return r_e
 
         # CRT: r = T + s^a * ((r_e - T) * (s^a)^{-1} mod e)
-        s_a, u, e = (x.set_ring(P1) for x in (self.s_a, self.u, self.e))
+        s_a, u, e = (convert_poly(x, P1) for x in (self.s_a, self.u, self.e))
         return taylor + s_a * ((r_e - taylor) * u).rem(e)
 
+    def _opaque_atoms(self, tau, coeffs=None) -> PolyElement:
+        """
+        exp(tau*s) mod e with one opaque atom per coefficient, where e is the
+        monic polynomial with the coefficients ``coeffs`` (highest first,
+        default: the factor e of d).
+        """
+        coeffs = self.e_coeffs if coeffs is None else tuple(coeffs)
+        r = self._atom_cache.get((tau, coeffs))
+        if r is None:
+            P = self.ring
+            var = P.symbols[0]
+            atoms = [ExpModCoefficient(tau, coeffs, k, var)
+                     for k in range(len(coeffs) - 1)]
+            # extend the ground domain K of P by the atoms as generators, e.g.
+            # QQ[s] -> QQ[ExpMod(...)][s] (keeps the arithmetic exact)
+            K_c, _ = construct_domain(atoms)
+            P1 = P.clone(domain=P.domain.unify(K_c))
+            K1, s = P1.domain, P1.gens[0]
+            r = P1.zero
+            for k, c in enumerate(atoms):
+                r += K1.from_sympy(c) * s**k
+            r = self._atom_cache[(tau, coeffs)] = r
+        return r
 
-def hermite_interpolants(numers: list, d: PolyElement) -> list:
+    def _opaque(self, tau) -> PolyElement:
+        """ exp(tau*s) mod e with one opaque atom per coefficient. """
+        return self._opaque_atoms(tau)
+
+
+def hermite_interpolants(numers: list, d: PolyElement, lattice: "ShiftLattice" = None) -> list:
     """
     Hermite interpolants of several quasipolynomial numerators sharing the
     denominator d.
 
     For each numerator n = sum_tau n_tau(s) exp(tau*s) (given as dict
-    {tau: n_tau}) the unique polynomial h with deg(h) < deg(d) and
+    {key: n_tau} with the lattice keys of the exponents tau, or {tau: n_tau}
+    if no lattice is given) the unique polynomial h with deg(h) < deg(d) and
     (n - h) / d entire is computed as
 
         h = (sum_tau n_tau * r_tau) mod d,   r_tau = exp(tau*s) mod d.
@@ -1778,8 +2369,9 @@ def hermite_interpolants(numers: list, d: PolyElement) -> list:
     are therefore shared by all numerators.
 
     Args:
-        numers: List of dicts {tau: coefficient polynomial}.
+        numers: List of dicts {key: coefficient polynomial}.
         d: Common denominator (element of the coefficient ring).
+        lattice: Shift lattice of the keys (None: keys are the exponents).
 
     Returns:
         List of interpolation polynomials. They are elements of the
@@ -1790,20 +2382,20 @@ def hermite_interpolants(numers: list, d: PolyElement) -> list:
     if d.degree() <= 0:
         return [P.zero for _ in numers]
 
-    exp_mod = ExpMod(d)
+    exp_mod = ExpMod(d, lattice)
     rs = {tau: exp_mod(tau) for numer in numers for tau in numer}
 
     # all interpolants are returned in one common, possibly extended, ring
     P1 = P
     for r in rs.values():
         P1 = P1.to_domain().unify(r.ring.to_domain()).ring
-    d1 = exp_mod.d.set_ring(P1)
+    d1 = convert_poly(exp_mod.d, P1)
 
     hs = []
     for numer in numers:
         h = P1.zero
         for tau, n_tau in numer.items():
-            h += n_tau.set_ring(P1) * rs[tau].set_ring(P1)
+            h += convert_poly(n_tau, P1) * convert_poly(rs[tau], P1)
         hs.append(h.rem(d1))
     return hs
 
@@ -1828,7 +2420,77 @@ def _exp_companion_column(tau, coeffs: tuple, prec: int) -> tuple:
         return tuple(E[i, 0] for i in range(D))
 
 
-class ExpModCoefficient(AtomicExpr):
+class OpaqueAtom(AtomicExpr):
+    """
+    Base class of opaque transcendental constants, i.e. atoms without args
+    that sympy treats like symbols (``is_number`` is False) and therefore
+    never simplifies. Within the polynomial domains they become generators of
+    the coefficient ring. Their numerical values are available via ``evalf``.
+    """
+
+    is_commutative = True
+    is_number = False
+
+
+class ExpValue(OpaqueAtom):
+    """
+    Opaque value exp(c) of a real constant c.
+
+    Used as generator for the exact reductions exp(tau*s) mod (s - lam)**m
+    at rational roots lam: with tau = sum_i n_i b_i (lattice coordinates),
+    exp(tau*lam) = prod_i exp(lam*b_i)**n_i is a monomial in these atoms.
+    Unlike sympy's exp, products of these atoms are never combined.
+    """
+
+    __slots__ = ("_arg", "_str", "_hc")
+
+    def __new__(cls, arg):
+        obj = AtomicExpr.__new__(cls)
+        obj._arg = normalize_exponent(arg)
+        obj._str = None
+        obj._hc = (obj._arg,)
+        return obj
+
+    def _hashable_content(self):
+        return self._hc
+
+    def __getnewargs__(self):
+        return (self._arg,)
+
+    @property
+    def exponent(self):
+        return self._arg
+
+    def _eval_is_extended_real(self):
+        return True if self._arg.is_extended_real else None
+
+    def _eval_is_positive(self):
+        return True if self._arg.is_extended_real else None
+
+    def _eval_evalf(self, prec):
+        return sp.exp(self._arg)._eval_evalf(prec)
+
+    def doit(self, **hints):
+        return self
+
+    def _sympystr(self, printer):
+        if self._str is None:
+            self._str = "ExpValue({})".format(printer._print(self._arg))
+        return self._str
+
+    def _latex(self, printer):
+        return r"e^{{{}}}".format(printer._print(self._arg))
+
+    def _print_numeric(self, printer):
+        """ Code printers (lambdify, plot, ...) get the numerical value. """
+        dps = 30 if printer.printmethod == "_mpmathcode" else 17
+        return printer._print(self.evalf(dps))
+
+    _pythoncode = _mpmathcode = _lambdacode = _tensorflowcode = _ccode = \
+        _print_numeric
+
+
+class ExpModCoefficient(OpaqueAtom):
     """
     Opaque k-th coefficient of exp(tau*s) mod p(s), i.e. of the Hermite
     interpolant of exp(tau*s) at the roots of the monic polynomial p:
@@ -1844,10 +2506,7 @@ class ExpModCoefficient(AtomicExpr):
     roots of p are required. The value is real whenever tau and p are real.
     """
 
-    is_commutative = True
-    is_number = False
-
-    __slots__ = ("_tau", "_coeffs", "_k", "_var", "_str", "_key")
+    __slots__ = ("_tau", "_coeffs", "_k", "_var", "_str", "_key", "_hc")
 
     def __new__(cls, tau, coeffs, k: int, var: sp.Symbol = None):
         obj = AtomicExpr.__new__(cls)
@@ -1859,13 +2518,15 @@ class ExpModCoefficient(AtomicExpr):
         obj._var = var if var is not None else sp.Symbol("s")
         if not 0 <= obj._k < len(obj._coeffs) - 1:
             raise ValueError("Coefficient index out of range")
+        # sympy objects only (Tuple instead of tuple), as Basic.compare
+        # compares the entries pairwise and plain tuples of sympy numbers
+        # would yield BooleanAtoms instead of bools. Cached, as it is queried
+        # for every comparison of atoms.
+        obj._hc = (obj._tau, sp.Tuple(*obj._coeffs), sp.Integer(obj._k))
         return obj
 
     def _hashable_content(self):
-        # sympy objects only (Tuple instead of tuple), as Basic.compare
-        # compares the entries pairwise and plain tuples of sympy numbers
-        # would yield BooleanAtoms instead of bools
-        return (self._tau, sp.Tuple(*self._coeffs), sp.Integer(self._k))
+        return self._hc
 
     def __getnewargs__(self):
         return (self._tau, self._coeffs, self._k, self._var)
