@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 
 import pytest
 import sympy as sp
@@ -280,7 +281,24 @@ def _run_reduction_test(case):
     assert lcmes.rank() == m.shape[0]
 
 
-def test_reduce_matrix_shifts_2x2():
+# Reduction cases taking more than about 10 s; they are only run with
+# --runslow (see conftest.py), as are all random cases. Cases are referenced
+# by their ids.
+SLOW_CASES = {"2x2-5", "3x2-1", "3x2-2", "3x3-4", "4x4-1"}
+
+
+def _case(case, case_id, slow=None):
+    """
+    Reduction test case as pytest parameter, marked slow if listed.
+
+    ``case`` is either the case tuple or a callable creating it (random cases,
+    which are thus only generated when the test is run).
+    """
+    slow = case_id in SLOW_CASES or "random" in case_id if slow is None else slow
+    return pytest.param(case, id=case_id, marks=[pytest.mark.slow] if slow else [])
+
+
+def _cases_2x2():
     print("2 x 2 cases:")
     cs = []
 
@@ -294,7 +312,7 @@ def test_reduce_matrix_shifts_2x2():
             [sqrt(3), 3],
             [-sqrt(5), -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "2x2-1"))
         case = (
             Matrix([[-s, -3], [3 * s, 4 * s + 4]]),
             Matrix([[0, 0], [0, 0]]),
@@ -304,7 +322,7 @@ def test_reduce_matrix_shifts_2x2():
             [sqrt(5), sqrt(11)],
             [-sqrt(5), -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "2x2-2"))
         case = (
             Matrix([[4 - s, -3], [4, -5]]),
             Matrix([[0, 0]]),
@@ -314,7 +332,7 @@ def test_reduce_matrix_shifts_2x2():
             [sqrt(5), 3],
             [-sqrt(7), -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "2x2-3"))
         case = (
             Matrix([[3 - 3 * s, -4], [-3 * s, 4]]),
             Matrix([[0, 0]]),
@@ -324,7 +342,7 @@ def test_reduce_matrix_shifts_2x2():
             [sqrt(7), sp.Integer(3)],
             [-sqrt(5), -sp.Integer(3)],
         )
-        cs.append(case)
+        cs.append(_case(case, "2x2-4"))
     if 1:
         # pathological case: Due to the nearly similar predictions,
         # this will need several internal steps to reduce one entry
@@ -337,18 +355,22 @@ def test_reduce_matrix_shifts_2x2():
             [sqrt(159), sqrt(163)],
             [-sqrt(15), -sqrt(67)],
         )
-        cs.append(case)
+        cs.append(_case(case, "2x2-5"))
 
     # add some random ones, too
     for d in range(1, 2):
         for k in range(3):
-            cs.append(_generate_test_case(d, 2, 2))
+            cs.append(_case(partial(_generate_test_case, d, 2, 2), f"2x2-random-{len(cs) + 1}"))
 
-    for c in cs:
-        _run_reduction_test(c)
+    return cs
 
 
-def test_reduce_matrix_shifts_3x2():
+@pytest.mark.parametrize("case", _cases_2x2())
+def test_reduce_matrix_shifts_2x2(case):
+    _run_reduction_test(case() if callable(case) else case)
+
+
+def _cases_3x2():
     print("3 x 2 cases:")
     cs = []
     if 1:
@@ -372,7 +394,7 @@ def test_reduce_matrix_shifts_3x2():
             [-10, 8]
         ]), [sqrt(5), sqrt(7), 3], [-sqrt(5), -3]
         )
-        cs.append(case)
+        cs.append(_case(case, "3x2-1"))
 
         case = (Matrix([
             [2, -3, -4],
@@ -385,7 +407,7 @@ def test_reduce_matrix_shifts_3x2():
             [-6, -5],
             [7, -6],
             [-2, 4]]), [sqrt(5), sqrt(7), 3], [-sqrt(5), -sqrt(11)])
-        cs.append(case)
+        cs.append(_case(case, "3x2-2"))
 
         case = (Matrix([
             [5 - 2 * s, -2, 4],
@@ -398,7 +420,7 @@ def test_reduce_matrix_shifts_3x2():
             [-4, 3],
             [10, -6],
             [-1, -6]]), [sqrt(7), 3, sqrt(11)], [-3, -sqrt(11)])
-        cs.append(case)
+        cs.append(_case(case, "3x2-3"))
     if 0:
         # this one takes particularly long
         case = (
@@ -410,18 +432,21 @@ def test_reduce_matrix_shifts_3x2():
             [sqrt(5), sqrt(7), sqrt(11)],
             [-sqrt(5), -3],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x2-4"))
 
     for k in range(2):
-        cs.append(_generate_test_case(1, 3, 2))
-        cs.append(_generate_test_case(2, 3, 2))
+        cs.append(_case(partial(_generate_test_case, 1, 3, 2), f"3x2-random-{len(cs) + 1}"))
+        cs.append(_case(partial(_generate_test_case, 2, 3, 2), f"3x2-random-{len(cs) + 1}"))
 
-    for c in cs:
-        _run_reduction_test(c)
+    return cs
 
 
-# @pytest.mark.skip("Extensive Benchmark, takes quite long")
-def test_reduce_matrix_shifts_3x3():
+@pytest.mark.parametrize("case", _cases_3x2())
+def test_reduce_matrix_shifts_3x2(case):
+    _run_reduction_test(case() if callable(case) else case)
+
+
+def _cases_3x3():
     print("3 x 3 cases:")
     cs = []
     if 1:
@@ -447,7 +472,7 @@ def test_reduce_matrix_shifts_3x3():
             [-9, -5, 2],
             [-10, 2, 9],
             [8, 6, -3]]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3])
-        cs.append(case)
+        cs.append(_case(case, "3x3-1"))
 
         case = (
             Matrix([[4 * s - 1, s + 1, -5], [-1, -s - 4, -3], [3, 2 - 4 * s, -1]]),
@@ -458,7 +483,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(5), sqrt(7), Integer(3)],
             [-sqrt(3), -sqrt(7), -Integer(3)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-2"))
 
         case = (
             Matrix(
@@ -471,7 +496,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(3), sqrt(7), 3],
             [-sqrt(3), -3, -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-3"))
         case = (
             Matrix([[-3, -1, -2], [1, -5, 3 * s + 4], [-5, 2, 5 - s]]),
             Matrix([[0, 0, 0]]),
@@ -481,7 +506,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(3), sqrt(7), 3],
             [-sqrt(5), -sqrt(7), -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-4"))
         # highest degree wrt s not in highest coeff wrt sigma in orig G mat
         case = (
             Matrix([[-4, 2, 5], [-3, 4, 1], [5 * s + 3, -4, 1]]),
@@ -492,7 +517,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(3), sqrt(7), sqrt(21)],
             [-sqrt(7), -sqrt(13), -sqrt(19)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-5"))
         case = (
             Matrix([[-5, 5, -4], [-2, 5, -4], [-4, -2, -5]]),
             Matrix([[0, 0, 0]]),
@@ -502,7 +527,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(5), sqrt(7), sqrt(11)],
             [-sqrt(5), -3, -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-6"))
         case = (
             Matrix([[-4, 2 * s - 5, -5], [-3, -3, -5], [-5, -2, -3]]),
             Matrix([[0, 0, 0]]),
@@ -512,7 +537,7 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(5), sqrt(7), sqrt(11)],
             [-sqrt(5), -3, -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-7"))
         case = (
             Matrix([[-4, -4, 4], [-5, 3, 5 * s - 2], [-3, 2, 2]]),
             Matrix([[0, 0, 0]]),
@@ -522,21 +547,54 @@ def test_reduce_matrix_shifts_3x3():
             [sqrt(3), sqrt(7), 3],
             [-sqrt(5), -sqrt(7), -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "3x3-8"))
 
     for k in range(10):
-        cs.append(_generate_test_case(8, 3, 3))
+        cs.append(_case(partial(_generate_test_case, 8, 3, 3), f"3x3-random-{len(cs) + 1}"))
 
-    for c in cs:
-        _run_reduction_test(c)
+    return cs
 
 
-# @pytest.mark.skip("Extensive Benchmark, takes quite long")
-def test_reduce_matrix_shifts_4x4():
+@pytest.mark.parametrize("case", _cases_3x3())
+def test_reduce_matrix_shifts_3x3(case):
+    _run_reduction_test(case() if callable(case) else case)
+
+
+def _cases_4x4():
     print("4 x 4 cases:")
     cs = []
 
     if 1:
+        # failed dim check
+        case = (
+            Matrix([
+                [-4, -4, 4, -5],
+                [2 * s + 1, 5, -5, 2],
+                [4 * s ** 2 + 5 * s, 5, 2, 4],
+                [-4 * s ** 3 + 4 * s ** 2 - 5 * s + 3, 5, 2, 2]
+            ]), Matrix([
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0]
+        ]), Matrix([
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0]
+        ]), Matrix([
+            [10, -8, -10, 6],
+            [2, -4, 4, 4],
+            [8, 2, 10, -2],
+            [-4, -10, 7, 5]
+        ]), Matrix([
+            [-3, -1, -1, 0],
+            [1, 10, 10, 7],
+            [9, -5, 1, -4],
+            [5, 2, -8, -5]
+        ]), [sqrt(5), sqrt(7), 3, sqrt(11)], [-sqrt(3), -sqrt(5), -sqrt(7), -sqrt(11)]
+        )
+        cs.append(_case(case, "4x4-1"))
+
         # failed dim check
         case = (
             Matrix([
@@ -570,7 +628,7 @@ def test_reduce_matrix_shifts_4x4():
             [8, 6, -3]
         ]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3]
         )
-        cs.append(case)
+        cs.append(_case(case, "4x4-2"))
 
         # seems to be stuck in first qpldv call
         case = (
@@ -605,7 +663,7 @@ def test_reduce_matrix_shifts_4x4():
             [8, 6, -3]
         ]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3]
         )
-        cs.append(case)
+        cs.append(_case(case, "4x4-3"))
 
         case = (
             Matrix(
@@ -618,13 +676,17 @@ def test_reduce_matrix_shifts_4x4():
             [sqrt(3), sqrt(5), sqrt(7), sqrt(11)],
             [-sqrt(5), -sqrt(7), -3, -sqrt(11)],
         )
-        cs.append(case)
+        cs.append(_case(case, "4x4-4"))
 
     for k in range(1, 10):
-        cs.append(_generate_test_case(k, 4, 4))
+        cs.append(_case(partial(_generate_test_case, k, 4, 4), f"4x4-random-{len(cs) + 1}"))
 
-    for c in cs:
-        _run_reduction_test(c)
+    return cs
+
+
+@pytest.mark.parametrize("case", _cases_4x4())
+def test_reduce_matrix_shifts_4x4(case):
+    _run_reduction_test(case() if callable(case) else case)
 
 
 def test_move_col_degrees_on_diagonal():
@@ -665,68 +727,77 @@ def test_move_col_degrees_on_diagonal():
         _run_test(dm)
 
 
-def test_qpld():
-    xl = [
-        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
-        5 + 2 * sigma ** (-2 * sp.pi),
-        3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
-        (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
-        s * sigma ** sp.sqrt(5) + 1,
-        (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5) + (s ** 2 + 2 * s) * sigma + 2 * s + 1,
-        5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
-        (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5)
-        + (s ** 2 + 2 * s) * sigma
-        + 2 * s
-        + 1
-        + 5 * s
-        + (2 * s + 1) * sigma ** (-2 * sp.pi),
-    ]
-    yl = [
-        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
-        5 + 2 * sigma ** (-sp.pi),
-        3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
-        -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4,
-        (s ** 2 - 2) * sigma ** sp.sqrt(3) + 4,
-        (3 * s ** 4 + 2 * s ** 2) * sigma ** sp.sqrt(2)
-        + (s ** 2 + 2 * s) * sigma
-        + 2 * s
-        + 1,
-        5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
-        (3 * s + 2 * s ** 3) * sigma ** sp.sqrt(2)
-        + (s ** 2 + 2 * s) * sigma
-        + 2 * s
-        + 1
-        + 5 * s
-        + (2 * s ** 2 + 1) * sigma ** (-sp.pi),
-    ]
+_QPLD_X = [
+    3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
+    5 + 2 * sigma ** (-2 * sp.pi),
+    3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
+    (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
+    s * sigma ** sp.sqrt(5) + 1,
+    (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5) + (s ** 2 + 2 * s) * sigma + 2 * s + 1,
+    5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
+    (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5)
+    + (s ** 2 + 2 * s) * sigma
+    + 2 * s
+    + 1
+    + 5 * s
+    + (2 * s + 1) * sigma ** (-2 * sp.pi),
+]
 
-    for x, y in zip(xl, yl):
-        print(f"Dividing")
-        pprint(x, wrap_line=False)
-        print(f"by")
-        pprint(y, wrap_line=False)
+_QPLD_Y = [
+    3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
+    5 + 2 * sigma ** (-sp.pi),
+    3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
+    -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4,
+    (s ** 2 - 2) * sigma ** sp.sqrt(3) + 4,
+    (3 * s ** 4 + 2 * s ** 2) * sigma ** sp.sqrt(2)
+    + (s ** 2 + 2 * s) * sigma
+    + 2 * s
+    + 1,
+    5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
+    (3 * s + 2 * s ** 3) * sigma ** sp.sqrt(2)
+    + (s ** 2 + 2 * s) * sigma
+    + 2 * s
+    + 1
+    + 5 * s
+    + (2 * s ** 2 + 1) * sigma ** (-sp.pi),
+]
 
-        qr = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma).with_shifts_of(x, y)
-        xp = qr(x)
-        yp = qr(y)
-        qp, rp = qpld(xp, yp)
-        q = qp.as_expr()
-        r = rp.as_expr()
+# division cases taking more than a few seconds (only run with --runslow)
+QPLD_SLOW = {6, 8}
 
-        print(f"Quotient:")
-        pprint(q, wrap_line=False)
-        print(f"Remainder:")
-        pprint(r, wrap_line=False)
 
-        # check degrees of remainder
-        assert rp.is_entire
-        assert rp.degmax() <= yp.degmax()
-        assert rp.degree() <= yp.degree()
+@pytest.mark.parametrize("x, y", [
+    pytest.param(x, y, id=f"qpld-{k}",
+                 marks=[pytest.mark.slow] if k in QPLD_SLOW else [])
+    for k, (x, y) in enumerate(zip(_QPLD_X, _QPLD_Y), 1)
+])
+def test_qpld(x, y):
+    print(f"Dividing")
+    pprint(x, wrap_line=False)
+    print(f"by")
+    pprint(y, wrap_line=False)
 
-        # check quotient
-        assert qp.is_entire
+    qr = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma).with_shifts_of(x, y)
+    xp = qr(x)
+    yp = qr(y)
+    qp, rp = qpld(xp, yp)
+    q = qp.as_expr()
+    r = rp.as_expr()
 
-        # check consistency
-        err = xp - qp * yp - rp
-        print(f"error: {err}")
-        assert err.is_zero
+    print(f"Quotient:")
+    pprint(q, wrap_line=False)
+    print(f"Remainder:")
+    pprint(r, wrap_line=False)
+
+    # check degrees of remainder
+    assert rp.is_entire
+    assert rp.degmax() <= yp.degmax()
+    assert rp.degree() <= yp.degree()
+
+    # check quotient
+    assert qp.is_entire
+
+    # check consistency
+    err = xp - qp * yp - rp
+    print(f"error: {err}")
+    assert err.is_zero

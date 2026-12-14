@@ -282,19 +282,26 @@ def test_as_numer_denom():
             assert err.simplify() == 0
 
 
-def test_diff():
-    for c in [ case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7 ]:
-        for expr in c():
-            expr_deriv = expr.subs(sigma, sp.exp(s))
-            qp_deriv = qp(expr)
-            for k in range(5):
-                expr_deriv = expr_deriv.diff(s)
-                qp_deriv = qp_deriv.diff(s)
+# cases of test_diff taking more than a few seconds (only run with --runslow)
+DIFF_SLOW = set()
 
-                # compare at a random point (poles of the cases lie outside of
-                # the default sampling region 2 <= Re(s) <= 3, -1 <= Im(s) <= 1)
-                qp_expr = qp_deriv.as_expr().subs(sigma, sp.exp(s))
-                assert verify_numerically(expr_deriv, qp_expr, s)
+
+@pytest.mark.parametrize("case", [
+    pytest.param(c, id=c.__name__, marks=[pytest.mark.slow] if c.__name__ in DIFF_SLOW else [])
+    for c in [case_0, case_1, case_2, case_3, case_4, case_5, case_6, case_7]
+])
+def test_diff(case):
+    for expr in case():
+        expr_deriv = expr.subs(sigma, sp.exp(s))
+        qp_deriv = qp(expr)
+        for k in range(5):
+            expr_deriv = expr_deriv.diff(s)
+            qp_deriv = qp_deriv.diff(s)
+
+            # compare at a random point (poles of the cases lie outside of
+            # the default sampling region 2 <= Re(s) <= 3, -1 <= Im(s) <= 1)
+            qp_expr = qp_deriv.as_expr().subs(sigma, sp.exp(s))
+            assert verify_numerically(expr_deriv, qp_expr, s)
 
 
 def test_cached_poly():

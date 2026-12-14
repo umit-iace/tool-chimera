@@ -459,19 +459,19 @@ def test_qpoly_short():
     mat = mrg[:2, :]
     for idx, expr in mat.iter_items():
         print(idx)
-        q = qr(expr)
+        q = qr.with_shifts_of(expr)(expr)
         assert verify_numerically(expr, q.as_expr())
     total = time.perf_counter() - start
     print(f"Parsing a {mat.shape} matrix took {total} seconds.")
 
 
-@pytest.mark.skip("Extensive Benchmark, takes quite long")
+@pytest.mark.slow
 def test_qpoly_long():
     # parse QPolys from big expressions
     start = time.perf_counter()
     for idx, expr in mrg.iter_items():
         print(idx)
-        q = qr(expr)
+        q = qr.with_shifts_of(expr)(expr)
         assert verify_numerically(expr, q.as_expr())
     total = time.perf_counter() - start
     print(f"Parsing a 3x3 matrix took {total} seconds.")

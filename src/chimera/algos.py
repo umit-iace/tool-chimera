@@ -73,6 +73,72 @@ def qpld(x, y) -> tuple[sp.Matrix, sp.Matrix]:
     return qs, rs
 
 
+def _term_at_key(element, key, domain):
+    """ Term of element at the lattice key ``key`` (zero if not present). """
+    if key is None or not element or key not in element._numer:
+        return domain.zero
+    return element.new({key: element._numer[key]}, element._denom)
+
+
+def _admissible_pivots(mat: DomainMatrix, rem: DomainMatrix, row: int, mode: str):
+    """
+    Select the pivots (diagonal elements of the rows above ``row``) used in
+    one step of :func:`qpldv`.
+
+    Candidates are the columns i whose remainder r_i exceeds its pivot y_i,
+    i.e. deg r_i > deg y_i for leading terms (mode="leading") or
+    deg r_i < deg y_i for trailing terms (mode="trailing"). The quotients
+    contain no shifts in the wrong direction (no delays when reducing leading
+    terms) if every remainder degree of the system is at least the leading
+    degree L_j of every pivot row j over the columns of the system. Hence,
+    pivots violating this condition are removed until the set is stable.
+    In contrast to requiring the condition for all columns of the remainder,
+    columns that are already reduced do not block the remaining ones.
+
+    Returns:
+        Tuple (columns, degrees) with the admissible columns and the keys of
+        the leading (trailing) degrees L_j of their pivot rows.
+    """
+    L = mat.domain.lattice
+    sign = 1 if mode == "leading" else -1
+
+    def ext(x):
+        if not x:
+            return None
+        return x._lead_key() if mode == "leading" else x._trail_key()
+
+    def worst(keys):
+        """ smallest (leading) / largest (trailing) key """
+        keys = [k for k in keys if k is not None]
+        if not keys:
+            return None
+        return L.min_key(keys) if mode == "leading" else L.max_key(keys)
+
+    def best(keys):
+        """ largest (leading) / smallest (trailing) key """
+        keys = [k for k in keys if k is not None]
+        if not keys:
+            return None
+        return L.max_key(keys) if mode == "leading" else L.min_key(keys)
+
+    rem_deg = [ext(rem[i, 0].element) for i in range(row)]
+    piv_deg = [ext(mat[i, i].element) for i in range(row)]
+    cols = [
+        i for i in range(row)
+        if rem_deg[i] is not None and piv_deg[i] is not None
+        and sign * L.compare(rem_deg[i], piv_deg[i]) > 0
+    ]
+    while cols:
+        m = worst(rem_deg[i] for i in cols)
+        row_deg = {j: best(ext(mat[j, i].element) for i in cols) for j in cols}
+        keep = [j for j in cols
+                if row_deg[j] is not None and sign * L.compare(m, row_deg[j]) >= 0]
+        if keep == cols:
+            return cols, row_deg
+        cols = keep
+    return [], {}
+
+
 def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Perform vectorised quasipolynomial long division
@@ -121,25 +187,13 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
             }"
         )
 
-        # check column compatibilities
-        compat_max = []
-        compat_min = []
-        for _y in y.flat():
-            dmax = []
-            dmin = []
-            for _r in rem.flat():
-                max_c = sp.assumptions.ask(_r.degmax() > _y.degmax())
-                dmax.append(max_c)
-                min_c = sp.assumptions.ask(_r.degmin() < _y.degmin())
-                dmin.append(min_c)
-                if max_c is None or min_c is None:
-                    raise ValueError(
-                        "Degree order cannot be decided. Make sure that"
-                        "the given expressions exponents do not contain"
-                        "any symbols."
-                    )
-            compat_max.append(all(dmax))
-            compat_min.append(all(dmin))
+        # Select the pivots (see _admissible_pivots): leading terms are
+        # reduced first, trailing terms afterwards.
+        mode = "leading"
+        cols, ext_deg = _admissible_pivots(mat, rem, row, mode)
+        if not cols:
+            mode = "trailing"
+            cols, ext_deg = _admissible_pivots(mat, rem, row, mode)
 
         # Each pivot row j only contributes its terms at its own leading
         # (trailing) degree w.r.t. the columns of the system, entries of lower
@@ -148,33 +202,18 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
         # monomial and so are the quotients. The neglected terms only yield
         # remainder terms of lower degree, which are reduced in later
         # iterations.
-        cols_max = [i for i in range(row) if compat_max[i]]
-        cols_min = [i for i in range(row) if compat_min[i]]
-        lead_deg = {
-            j: _extreme_degree([mat[j, i].element for i in cols_max], max)
-            for j in range(row) if compat_max[j]
-        }
-        trail_deg = {
-            j: _extreme_degree([mat[j, i].element for i in cols_min], min)
-            for j in range(row) if compat_min[j]
-        }
-
         al = []
         bl = []
         cl = []
         rl = []
         for i in range(row):
             cl.append([mat[j, i].element for j in range(row)])
-            if compat_max[i]:
-                al.append([_term_at(mat[j, i].element, lead_deg[j], mat.domain)
-                           for j in range(row) if compat_max[j]])
-                bl.append([rem[i, 0].element.LT()])
-            elif compat_min[i]:
-                al.append([_term_at(mat[j, i].element, trail_deg[j], mat.domain)
-                           for j in range(row) if compat_min[j]])
-                bl.append([rem[i, 0].element.TT()])
-            else:
+            if i not in cols:
                 continue
+            al.append([_term_at_key(mat[j, i].element, ext_deg[j], mat.domain)
+                       for j in cols])
+            r_i = rem[i, 0].element
+            bl.append([r_i.LT() if mode == "leading" else r_i.TT()])
             rl.append([mat.domain.one if i == j else mat.domain.zero for j in range(row)])
 
         if not al:

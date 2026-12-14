@@ -129,10 +129,10 @@ def test_is_in_row_hermite_form():
     assert is_in_row_hermite_form(C, x) == False
 
 
-def test_column_reduced_form():
+def _column_reduced_form_cases():
+    """ (matrix, is regular) pairs: two fixed ones and random 5x6 matrices. """
     s = sp.Symbol("s")
-    good = []
-    bad = []
+    cases = []
     mat = sp.Matrix(
         [
             [
@@ -171,7 +171,7 @@ def test_column_reduced_form():
         ]
     )
     assert not is_col_reduced(mat, s)
-    good.append(mat)
+    cases.append(pytest.param(mat, True, id="regular", marks=[pytest.mark.slow]))
 
     # singular matrix
     mat = sp.Matrix([
@@ -179,29 +179,32 @@ def test_column_reduced_form():
         [-2, -1, -4],
         [3, -3 * s - 4, -1]])
     assert not is_col_reduced(mat, s)
-    bad.append(mat)
+    cases.append(pytest.param(mat, False, id="singular"))
 
-    print("Generating test cases...")
-    for k in range(10):
+    # small regular case as fast counterpart of the large one above
+    mat = sp.Matrix([[s**2 + 1, s, 1], [s, 1, 2], [3, s**2, s]])
+    assert not is_col_reduced(mat, s)
+    cases.append(pytest.param(mat, True, id="regular-small"))
+
+    # random cases, only generated when the test is run
+    cases += [pytest.param(None, None, id=f"random-{k + 1}", marks=[pytest.mark.slow])
+              for k in range(10)]
+    return cases
+
+
+@pytest.mark.parametrize("mat, regular", _column_reduced_form_cases())
+def test_column_reduced_form(mat, regular):
+    s = sp.Symbol("s")
+    if mat is None:
         while True:
             mat = random_poly_mat(5, 6, 5, -5, 5, s)
             if not is_col_reduced(mat, s):
                 break
-        if mat.rank() == 5:
-            good.append(mat)
-        else:
-            bad.append(mat)
-
-    def _red_col(m):
-        print(m)
-        red, r = column_reduced_form(m, s)
+        regular = mat.rank() == 5
+    if regular:
+        red, r = column_reduced_form(mat, s)
         assert is_col_reduced(red, s)
-
-    print("Testing the good list:")
-    for b in good:
-        _red_col(b)
-
-    print("Testing the bad list:")
-    for b in bad:
+    else:
         with pytest.raises(ValueError):
-            _red_col(b)
+            column_reduced_form(mat, s)
+
