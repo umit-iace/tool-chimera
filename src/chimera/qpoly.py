@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from collections import defaultdict
 from functools import lru_cache, reduce
 from operator import ge, gt, le, lt
@@ -34,6 +35,8 @@ __all__ = [
     "lower_to_polynomial_matrix",
     "opaque_coefficient_atoms",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 class CachedPoly:
@@ -643,7 +646,9 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         else:
             q = f.ring.zero
             r = f
+            logger.debug( f"Degree of divisor: {g.degmin().evalf(), g.degmax().evalf()}" )
             while True:
+                logger.debug(f"Degree of remainder: {r.degmin().evalf(), r.degmax().evalf()}")
                 if not r:
                     break
                 max_done = L.compare(r._lead_key(), g_kmax) <= 0
@@ -2139,11 +2144,21 @@ class ExpMod:
         # with a lattice, the reductions are requested and cached by the
         # lattice keys of the exponents, otherwise by the exponents themselves
         self.lattice = lattice
+        self.ring = d.ring
+        self.d = d.monic()
+        self._cache = {}
         self._atom_cache = {}
-        P = self.ring = d.ring
+        self._root_rings = {}
+        self._blocks = self._init_root_blocks() if lattice is not None else None
+        if self._blocks is None:
+            self._init_opaque_form()
+
+    def _init_opaque_form(self):
+        """ Splitting d = s^a * e and CRT inverse for the opaque form. """
+        P = self.ring
         K = P.domain
         s = P.gens[0]
-        self.d = d = d.monic()
+        d = self.d
 
         # split off s^a
         self.a = a = min(m[0] for m in d.monoms())
@@ -2155,15 +2170,24 @@ class ExpMod:
             K.to_sympy(e_terms.get(k, K.zero)) for k in range(e.degree(), -1, -1)
         )
 
-        # CRT inverse of s^a modulo e: u * s^a + _ * e = g, g constant
+        # CRT inverse of s^a modulo e: u * s^a + _ * e = g, g constant. The
+        # extended gcd requires a field, hence it is computed over QQ if e has
+        # rational coefficients (the usual case) and over K if K is a field.
         self.s_a = s**a
         if a and e.degree() > 0:
-            u, _, g = self.s_a.gcdex(e)
-            self.u = u.quo_ground(g.LC)
-
-        self._cache = {}
-        self._root_rings = {}
-        self._blocks = self._init_root_blocks() if lattice is not None else None
+            if all(K.to_sympy(c).is_Rational for c in e.coeffs()):
+                Pq = P.clone(domain=sp.QQ)
+                eq = Pq.from_dict({m: sp.QQ.from_sympy(K.to_sympy(c)) for m, c in e.items()})
+                u, _, g = (Pq.gens[0] ** a).gcdex(eq)
+                self.u = convert_poly(u.quo_ground(g.LC), P)
+            elif K.is_Field:
+                u, _, g = self.s_a.gcdex(e)
+                self.u = u.quo_ground(g.LC)
+            else:
+                raise NotImplementedError(
+                    f"Hermite interpolation for the modulus {d} with a factor "
+                    f"s^{a} and coefficients in the ring {K} is not supported."
+                )
 
     def _init_root_blocks(self):
         """

@@ -51,23 +51,23 @@ def test_qpldv():
     pprint(qq.element.as_expr(), wrap_line=False)
     pprint(rq.element.as_expr(), wrap_line=False)
 
-    test_r = m[1,0] - qq * m[0,0]
+    test_r = m[1, 0] - qq * m[0, 0]
     err = (test_r - rq).element.as_expr().expand()
     # pprint(err, wrap_line=False)
     assert err == 0
 
     # check degrees of remainder
-    assert rq.element.degmax() <= m[0,0].element.degmax()
-    assert rq.element.degree() <= m[0,0].element.degree()
+    assert rq.element.degmax() <= m[0, 0].element.degmax()
+    assert rq.element.degree() <= m[0, 0].element.degree()
 
     assert qq.element.is_entire
     assert rq.element.is_entire
 
 
 @pytest.mark.parametrize("a, b", [
-    ([[2, 1], [1, 3]], [3, 5]),                # regular
-    ([[0, 1], [0, 2]], [3, 6]),                # pivot not in the first column
-    ([[1, 2, 0], [0, 0, 1]], [4, 5]),          # underdetermined, free variable
+    ([[2, 1], [1, 3]], [3, 5]),  # regular
+    ([[0, 1], [0, 2]], [3, 6]),  # pivot not in the first column
+    ([[1, 2, 0], [0, 0, 1]], [4, 5]),  # underdetermined, free variable
 ])
 def test_solve_eq_system(a, b):
     a_mat = DomainMatrix([[sp.QQ(e) for e in row] for row in a], (len(a), len(a[0])), sp.QQ)
@@ -85,8 +85,8 @@ def test_solve_eq_system_inconsistent():
 
 def test_solve_eq_system_qpoly():
     # monomial system as set up by qplde (leading terms)
-    a = [[(s**2 - 2) * sigma ** sp.sqrt(3), s * sigma], [0, (s + 1) * sigma**2]]
-    b = [[s * sigma ** sp.sqrt(5)], [3 * sigma**4]]
+    a = [[(s ** 2 - 2) * sigma ** sp.sqrt(3), s * sigma], [0, (s + 1) * sigma ** 2]]
+    b = [[s * sigma ** sp.sqrt(5)], [3 * sigma ** 4]]
     qp_ring = QuasiPolynomialRing(sp.EX.poly_ring(s), sigma).with_shifts_of(
         *[e for row in a + b for e in row]
     )
@@ -97,15 +97,15 @@ def test_solve_eq_system_qpoly():
 
 
 @pytest.mark.parametrize("den", [
-    s**2 * (s - 1),                                     # s^a part + simple root
-    (s - 2) ** 2 * (s**2 + 1) * sigma ** sp.sqrt(2),    # multiple + complex roots, shift
+    s ** 2 * (s - 1),  # s^a part + simple root
+    (s - 2) ** 2 * (s ** 2 + 1) * sigma ** sp.sqrt(2),  # multiple + complex roots, shift
 ])
 def test_make_entire_vec(den):
     coeff_dom = sp.EX.poly_ring(s)
 
     nums = [
         s * sigma ** sp.sqrt(5) + 1,
-        (s**2 + 2) * sigma + 3 * s,
+        (s ** 2 + 2) * sigma + 3 * s,
         (2 * s + 1) * sigma ** sp.sqrt(5) - s * sigma ** (-sp.pi),
         # shares a factor with den: per-entry normalisation would alter its denominator
         s * (s - 2) * (s + 3) * sigma ** sp.sqrt(5),
@@ -139,23 +139,23 @@ def test_get_shift_reduction_transform():
             [
                 -5 * sigma ** (sqrt(3))
                 + 5 * (8 * s + 19) / sigma ** (sqrt(11))
-                - 7 * (8 * s + 79) / sigma**3,
-                3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 70 / sigma**3,
-                -3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 378 / sigma**3,
+                - 7 * (8 * s + 79) / sigma ** 3,
+                3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 70 / sigma ** 3,
+                -3 * sigma ** (sqrt(3)) + 85 / sigma ** (sqrt(11)) - 378 / sigma ** 3,
             ],
             [
                 sigma ** (sqrt(5)) * (-4 * s - 1)
                 - 7 * (8 * s + 19) / sigma ** (sqrt(11))
-                - 7 * (8 * s + 79) / sigma**3,
-                -2 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 70 / sigma**3,
-                -3 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 378 / sigma**3,
+                - 7 * (8 * s + 79) / sigma ** 3,
+                -2 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 70 / sigma ** 3,
+                -3 * sigma ** (sqrt(5)) - 119 / sigma ** (sqrt(11)) - 378 / sigma ** 3,
             ],
             [
-                3 * sigma**3
+                3 * sigma ** 3
                 + 4 * (8 * s + 19) / sigma ** (sqrt(11))
-                + 6 * (8 * s + 79) / sigma**3,
-                4 * sigma**3 + 68 / sigma ** (sqrt(11)) + 60 / sigma**3,
-                2 * sigma**3 + 68 / sigma ** (sqrt(11)) + 324 / sigma**3,
+                + 6 * (8 * s + 79) / sigma ** 3,
+                4 * sigma ** 3 + 68 / sigma ** (sqrt(11)) + 60 / sigma ** 3,
+                2 * sigma ** 3 + 68 / sigma ** (sqrt(11)) + 324 / sigma ** 3,
             ],
         ]
     )
@@ -199,8 +199,8 @@ def _run_reduction_test(case):
 
     assert q0_mat.rank() == q1_mat.rank() == len(tau_p)
 
-    pred_mat = sp.Matrix.diag([sigma**tau for tau in tau_m])
-    delay_mat = sp.Matrix.diag([sigma**tau for tau in tau_p])
+    pred_mat = sp.Matrix.diag([sigma ** tau for tau in tau_m])
+    delay_mat = sp.Matrix.diag([sigma ** tau for tau in tau_p])
 
     des_state_dim = (sp.Add(*tau_m) - sp.Add(*tau_p)).simplify()
     print(f"System predictions: {tau_m} ({[sp.N(t) for t in tau_m]})")
@@ -286,7 +286,7 @@ def test_reduce_matrix_shifts_2x2():
 
     if 1:
         case = (
-            Matrix([[5, 1], [-(s**2) + s + 4, -3]]),
+            Matrix([[5, 1], [-(s ** 2) + s + 4, -3]]),
             Matrix([[0, 0], [0, 0]]),
             Matrix([[0, 0], [0, 0]]),
             Matrix([[-3, -1], [1, 8]]),
@@ -329,7 +329,7 @@ def test_reduce_matrix_shifts_2x2():
         # pathological case: Due to the nearly similar predictions,
         # this will need several internal steps to reduce one entry
         case = (
-            Matrix([[-4, -5 * s**2 + 5 * s - 3], [-5 * s - 3, -4 * s**2 + s + 2]]),
+            Matrix([[-4, -5 * s ** 2 + 5 * s - 3], [-5 * s - 3, -4 * s ** 2 + s + 2]]),
             Matrix([[0, 0], [0, 0], [0, 0]]),
             Matrix([[0, 0, 0], [0, 0, 0]]),
             Matrix([[-1, 5], [-3, 0]]),
@@ -352,6 +352,28 @@ def test_reduce_matrix_shifts_3x2():
     print("3 x 2 cases:")
     cs = []
     if 1:
+        case = (
+            Matrix([
+                [5 * s + 2, 4 - 3 * s, 1],
+                [-4, 4 * s + 2, -3],
+                [2 * s + 5, -5, 4]
+            ]), Matrix([
+            [0, 0, 0],
+            [0, 0, 0]
+        ]), Matrix([
+            [0, 0],
+            [0, 0]
+        ]), Matrix([
+            [0, -10, -6],
+            [5, -3, -6]
+        ]), Matrix([
+            [-1, -1],
+            [-3, 7],
+            [-10, 8]
+        ]), [sqrt(5), sqrt(7), 3], [-sqrt(5), -3]
+        )
+        cs.append(case)
+
         case = (Matrix([
             [2, -3, -4],
             [-4, 3, -4],
@@ -364,7 +386,7 @@ def test_reduce_matrix_shifts_3x2():
             [7, -6],
             [-2, 4]]), [sqrt(5), sqrt(7), 3], [-sqrt(5), -sqrt(11)])
         cs.append(case)
-    if 1:
+
         case = (Matrix([
             [5 - 2 * s, -2, 4],
             [2 * s - 4, 5, 3],
@@ -398,12 +420,35 @@ def test_reduce_matrix_shifts_3x2():
         _run_reduction_test(c)
 
 
-@pytest.mark.skip("Extensive Benchmark, takes quite long")
+# @pytest.mark.skip("Extensive Benchmark, takes quite long")
 def test_reduce_matrix_shifts_3x3():
     print("3 x 3 cases:")
     cs = []
-
     if 1:
+        # DomainError("Cannot compute half extended GCD over %s" % K)
+        case = (Matrix([
+            [-2 * s ** 2 + s + 5, -4 * s - 3, s + 5],
+            [-5 * s ** 6 + 5 * s ** 5 - 4 * s ** 4 + 3 * s ** 3 + 2 * s ** 2 - s, -4 * s - 1, -1],
+            [-1, 1 - s, 5 * s - 5]]), Matrix([
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0]]), Matrix([
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0]]), Matrix([
+            [10, -1, 0],
+            [-7, -1, 9],
+            [-10, -10, 5]]), Matrix([
+            [-9, -5, 2],
+            [-10, 2, 9],
+            [8, 6, -3]]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3])
+        cs.append(case)
+
         case = (
             Matrix([[4 * s - 1, s + 1, -5], [-1, -s - 4, -3], [3, 2 - 4 * s, -1]]),
             Matrix([[0, 0, 0], [0, 0, 0]]),
@@ -414,9 +459,10 @@ def test_reduce_matrix_shifts_3x3():
             [-sqrt(3), -sqrt(7), -Integer(3)],
         )
         cs.append(case)
+
         case = (
             Matrix(
-                [[-5, 3, 4], [-1, 4, -3 * s**2 + s - 2], [2, -3, -3 * s**2 + 5 * s - 4]]
+                [[-5, 3, 4], [-1, 4, -3 * s ** 2 + s - 2], [2, -3, -3 * s ** 2 + 5 * s - 4]]
             ),
             Matrix([[0, 0, 0], [0, 0, 0]]),
             Matrix([[0, 0], [0, 0], [0, 0]]),
@@ -485,12 +531,82 @@ def test_reduce_matrix_shifts_3x3():
         _run_reduction_test(c)
 
 
-@pytest.mark.skip("Extensive Benchmark, takes quite long")
+# @pytest.mark.skip("Extensive Benchmark, takes quite long")
 def test_reduce_matrix_shifts_4x4():
     print("4 x 4 cases:")
     cs = []
 
     if 1:
+        # failed dim check
+        case = (
+            Matrix([
+                [-2 * s ** 2 + s + 5, -4 * s - 3, s + 5],
+                [
+                    -5 * s ** 6 + 5 * s ** 5 - 4 * s ** 4 + 3 * s ** 3 + 2 * s ** 2 - s,
+                    -4 * s - 1,
+                    -1
+                ],
+                [-1, 1 - s, 5 * s - 5]
+            ]), Matrix([
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0]
+        ]), Matrix([
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        ]), Matrix([
+            [10, -1, 0],
+            [-7, -1, 9],
+            [-10, -10, 5]
+        ]), Matrix([
+            [-9, -5, 2],
+            [-10, 2, 9],
+            [8, 6, -3]
+        ]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3]
+        )
+        cs.append(case)
+
+        # seems to be stuck in first qpldv call
+        case = (
+            Matrix([
+                [-2 * s ** 2 + s + 5, -4 * s - 3, s + 5],
+                [
+                    -5 * s ** 6 + 5 * s ** 5 - 4 * s ** 4 + 3 * s ** 3 + 2 * s ** 2 - s,
+                    -4 * s - 1,
+                    -1
+                ],
+                [-1, 1 - s, 5 * s - 5]
+            ]), Matrix([
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0],
+            [0, 0, 0]
+        ]), Matrix([
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        ]), Matrix([
+            [10, -1, 0],
+            [-7, -1, 9],
+            [-10, -10, 5]
+        ]), Matrix([
+            [-9, -5, 2],
+            [-10, 2, 9],
+            [8, 6, -3]
+        ]), [sqrt(3), sqrt(5), 3], [-sqrt(3), -sqrt(5), -3]
+        )
+        cs.append(case)
+
         case = (
             Matrix(
                 [[-5, -5, -3, -3], [-5, -5, 4, -1], [-4, -1, 2, 1], [-5, -5, -3, 2]]
@@ -518,16 +634,16 @@ def test_move_col_degrees_on_diagonal():
     mat = sp.Matrix(
         [
             [
-                5 * s**2 + s * (-4 * s - 3) / 5 + 3 * s - 1,
-                -(s**3) - 2 * s**2 - 3 * s - 3,
+                5 * s ** 2 + s * (-4 * s - 3) / 5 + 3 * s - 1,
+                -(s ** 3) - 2 * s ** 2 - 3 * s - 3,
                 -4 * s - 3,
             ],
             [
-                -(s**3) + s * (5 * s**2 - 1) / 5 - s - 4,
-                3 * s**3 - 2 * s**2 - 5 * s - 3,
-                5 * s**2 - 1,
+                -(s ** 3) + s * (5 * s ** 2 - 1) / 5 - s - 4,
+                3 * s ** 3 - 2 * s ** 2 - 5 * s - 3,
+                5 * s ** 2 - 1,
             ],
-            [s * (3 * s + 3) / 5 + 5 * s - 3, 4 * s**2 + 2 * s - 2, 3 * s + 3],
+            [s * (3 * s + 3) / 5 + 5 * s - 3, 4 * s ** 2 + 2 * s - 2, 3 * s + 3],
         ]
     )
     mats.append(mat)
@@ -554,12 +670,12 @@ def test_qpld():
         3 * sigma ** sp.sqrt(5) + 1 * sigma + 5,
         5 + 2 * sigma ** (-2 * sp.pi),
         3 * sigma ** sp.sqrt(5) + 1 * sigma + 5 + 5 + 2 * sigma ** (-2 * sp.pi),
-        (-3 * s**2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
+        (-3 * s ** 2 / 94 + 17 * s / 94 + sp.Rational(70, 47)) / sigma ** (sp.log(2) / 4),
         s * sigma ** sp.sqrt(5) + 1,
-        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5) + (s**2 + 2 * s) * sigma + 2 * s + 1,
+        (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5) + (s ** 2 + 2 * s) * sigma + 2 * s + 1,
         5 * s + (s + sp.Rational(1, 2)) * sigma ** (-2 * sp.pi),
-        (3 * s + 2 * s**2) * sigma ** sp.sqrt(5)
-        + (s**2 + 2 * s) * sigma
+        (3 * s + 2 * s ** 2) * sigma ** sp.sqrt(5)
+        + (s ** 2 + 2 * s) * sigma
         + 2 * s
         + 1
         + 5 * s
@@ -569,19 +685,19 @@ def test_qpld():
         3 * sigma ** sp.sqrt(3) + 1 * sigma + 5,
         5 + 2 * sigma ** (-sp.pi),
         3 * sigma ** sp.sqrt(3) + 1 * sigma + 5 + 5 + 2 * sigma ** (-sp.pi),
-        -3 * s**3 + 29 * s**2 + 25 * s + 4,
-        (s**2 - 2) * sigma ** sp.sqrt(3) + 4,
-        (3 * s**4 + 2 * s**2) * sigma ** sp.sqrt(2)
-        + (s**2 + 2 * s) * sigma
+        -3 * s ** 3 + 29 * s ** 2 + 25 * s + 4,
+        (s ** 2 - 2) * sigma ** sp.sqrt(3) + 4,
+        (3 * s ** 4 + 2 * s ** 2) * sigma ** sp.sqrt(2)
+        + (s ** 2 + 2 * s) * sigma
         + 2 * s
         + 1,
         5 * s + s * (s + 1) * (s - 4) * sigma ** (-sp.pi),
-        (3 * s + 2 * s**3) * sigma ** sp.sqrt(2)
-        + (s**2 + 2 * s) * sigma
+        (3 * s + 2 * s ** 3) * sigma ** sp.sqrt(2)
+        + (s ** 2 + 2 * s) * sigma
         + 2 * s
         + 1
         + 5 * s
-        + (2 * s**2 + 1) * sigma ** (-sp.pi),
+        + (2 * s ** 2 + 1) * sigma ** (-sp.pi),
     ]
 
     for x, y in zip(xl, yl):
