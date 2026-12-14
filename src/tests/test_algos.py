@@ -322,10 +322,9 @@ def test_reduce_matrix_shifts_2x2():
             [-sqrt(5), -sp.Integer(3)],
         )
         cs.append(case)
-    if 0:
+    if 1:
         # pathological case: Due to the nearly similar predictions,
         # this will need several internal steps to reduce one entry
-        # with sympys current derivative computation speed, this takes quite long.
         case = (
             Matrix([[-4, -5 * s**2 + 5 * s - 3], [-5 * s - 3, -4 * s**2 + s + 2]]),
             Matrix([[0, 0], [0, 0], [0, 0]]),

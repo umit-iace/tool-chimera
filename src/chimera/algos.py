@@ -89,6 +89,20 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
     Returns:
         Tuple (q,r) of quotient quasipolynomial and remainder vectors.
     """
+    if row == 1:
+        # Single pivot: the scalar long division (see :func:`qpld`) only makes
+        # the quotient entire once at the end instead of in every step, which
+        # matters if the pivot has close shift degrees and many steps are
+        # required.
+        try:
+            q, r = qpld(mat[1, 0].element, mat[0, 0].element)
+        except ValueError as e:
+            logger.debug(f"Scalar division not applicable ({e}), using vector form")
+        else:
+            dom = mat.domain.unify(q.ring).unify(r.ring)
+            return (DomainMatrix([[q.lift(dom)]], (1, 1), dom),
+                    DomainMatrix([[r.lift(dom)]], (1, 1), dom))
+
     x = mat[row, :row].transpose()
     y = DomainMatrix.from_list([mat.diagonal()[:row]], mat.domain).transpose()
     logger.debug(
