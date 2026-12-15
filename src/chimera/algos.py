@@ -4,48 +4,24 @@ Custom algorithms for the project
 
 import logging
 from functools import reduce
-from typing import Any, Union
+from typing import Any
 
 import sympy as sp
 from sympy.polys.matrices import DomainMatrix
-from sympy.polys.matrices.domainscalar import DomainScalar
 
 from .poly import column_reduced_form, echelon_form
 from .qpoly import QuasiPolynomialElement, ShiftLattice, convert_poly, hermite_interpolants
 from .utils import (
     factor_diag_post,
-    get_lccm,
-    get_leading_row_degrees,
-    get_leading_term_matrix,
-    get_matrix_terms,
-    get_row_degrees,
 )
 
 __all__ = [
     "qpldv",
     "eliminate_delays",
-    "canonical_form",
     "reduce_matrix_shifts",
 ]
 
 logger = logging.getLogger(__name__)
-
-
-def _extreme_degree(elements: list, func):
-    """ Largest (func=max) or smallest (func=min) shift exponent of the
-    nonzero elements, None if all elements vanish. """
-    degs = [e.degmax() if func is max else e.degmin() for e in elements if e]
-    return func(degs) if degs else None
-
-
-def _term_at(element, exp, domain):
-    """ Term of element at the shift exponent exp (zero if not present). """
-    if exp is None or not element:
-        return domain.zero
-    k = element._key_or_none(exp)
-    if k not in element._numer:
-        return domain.zero
-    return element.new({k: element._numer[k]}, element._denom)
 
 
 def qpld(x, y) -> tuple[sp.Matrix, sp.Matrix]:
@@ -80,24 +56,29 @@ def _term_at_key(element, key, domain):
     return element.new({key: element._numer[key]}, element._denom)
 
 
-def _admissible_pivots(mat: DomainMatrix, rem: DomainMatrix, row: int, mode: str):
+def _admissible_pivots(mat: DomainMatrix, rem: DomainMatrix, pivots: list, mode: str):
     """
-    Select the pivots (diagonal elements of the rows above ``row``) used in
-    one step of :func:`qpldv`.
+    Select the pivots used in one step of :func:`qpldv`.
 
-    Candidates are the columns i whose remainder r_i exceeds its pivot y_i,
-    i.e. deg r_i > deg y_i for leading terms (mode="leading") or
-    deg r_i < deg y_i for trailing terms (mode="trailing"). The quotients
-    contain no shifts in the wrong direction (no delays when reducing leading
-    terms) if every remainder degree of the system is at least the leading
-    degree L_j of every pivot row j over the columns of the system. Hence,
-    pivots violating this condition are removed until the set is stable.
-    In contrast to requiring the condition for all columns of the remainder,
-    columns that are already reduced do not block the remaining ones.
+    Args:
+        mat: Matrix whose row is reduced.
+        rem: Current remainder, rem[k] belongs to the column of pivots[k].
+        pivots: List of pairs (column, pivot row).
+        mode: "leading" or "trailing".
+
+    Candidates are the pivots k whose remainder r_k exceeds the pivot
+    y_k = mat[row_k, col_k], i.e. deg r_k > deg y_k for leading terms
+    (mode="leading") or deg r_k < deg y_k for trailing terms
+    (mode="trailing"). The quotients contain no shifts in the wrong direction
+    (no delays when reducing leading terms) if every remainder degree of the
+    system is at least the leading degree L_l of every pivot row l over the
+    columns of the system. Hence, pivots violating this condition are removed
+    until the set is stable. Columns that are already reduced do not block the
+    remaining ones.
 
     Returns:
-        Tuple (columns, degrees) with the admissible columns and the keys of
-        the leading (trailing) degrees L_j of their pivot rows.
+        Tuple (indices, degrees) with the indices k of the admissible pivots
+        and the keys of the leading (trailing) degrees L_l of their rows.
     """
     L = mat.domain.lattice
     sign = 1 if mode == "leading" else -1
@@ -121,31 +102,34 @@ def _admissible_pivots(mat: DomainMatrix, rem: DomainMatrix, row: int, mode: str
             return None
         return L.max_key(keys) if mode == "leading" else L.min_key(keys)
 
-    rem_deg = [ext(rem[i, 0].element) for i in range(row)]
-    piv_deg = [ext(mat[i, i].element) for i in range(row)]
-    cols = [
-        i for i in range(row)
-        if rem_deg[i] is not None and piv_deg[i] is not None
-        and sign * L.compare(rem_deg[i], piv_deg[i]) > 0
+    n = len(pivots)
+    rem_deg = [ext(rem[k, 0].element) for k in range(n)]
+    piv_deg = [ext(mat[r, c].element) for c, r in pivots]
+    idx = [
+        k for k in range(n)
+        if rem_deg[k] is not None and piv_deg[k] is not None
+        and sign * L.compare(rem_deg[k], piv_deg[k]) > 0
     ]
-    while cols:
-        m = worst(rem_deg[i] for i in cols)
-        row_deg = {j: best(ext(mat[j, i].element) for i in cols) for j in cols}
-        keep = [j for j in cols
-                if row_deg[j] is not None and sign * L.compare(m, row_deg[j]) >= 0]
-        if keep == cols:
-            return cols, row_deg
-        cols = keep
+    while idx:
+        m = worst(rem_deg[k] for k in idx)
+        row_deg = {l: best(ext(mat[pivots[l][1], pivots[k][0]].element) for k in idx)
+                   for l in idx}
+        keep = [l for l in idx
+                if row_deg[l] is not None and sign * L.compare(m, row_deg[l]) >= 0]
+        if keep == idx:
+            return idx, row_deg
+        idx = keep
     return [], {}
 
 
-def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
+def qpldv(mat: DomainMatrix, row: int, pivots: list = None) -> tuple[sp.Matrix, sp.Matrix]:
     """
     Perform vectorised quasipolynomial long division
 
     This function will compute vectors of quasipolynomials q and r
-    such that the one row of the given matrix (called x in the following)
-    will be reduced by means of the elements above it.
+    such that the elements x_k = mat[row, col_k] of one row of the given matrix
+    are reduced by means of the pivots y_k = mat[row_k, col_k], i.e. by
+    subtracting the pivot rows weighted with q.
 
     Note:
         Care is taken, such that the resulting components in
@@ -154,17 +138,25 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
     Args:
         mat (Matrix of QPolys): Matrix to be "divided"
         row (int): Row of the matrix to be divided
+        pivots: List of pairs (column, pivot row), defaults to the diagonal
+            elements of the rows above ``row``.
 
     Returns:
-        Tuple (q,r) of quotient quasipolynomial and remainder vectors.
+        Tuple (q,r) of quotient quasipolynomial and remainder vectors, their
+        k-th entries belong to pivots[k].
     """
-    if row == 1:
+    if pivots is None:
+        pivots = [(j, j) for j in range(row)]
+    n = len(pivots)
+
+    if n == 1:
         # Single pivot: the scalar long division (see :func:`qpld`) only makes
         # the quotient entire once at the end instead of in every step, which
         # matters if the pivot has close shift degrees and many steps are
         # required.
+        (c0, r0), = pivots
         try:
-            q, r = qpld(mat[1, 0].element, mat[0, 0].element)
+            q, r = qpld(mat[row, c0].element, mat[r0, c0].element)
         except ValueError as e:
             logger.debug(f"Scalar division not applicable ({e}), using vector form")
         else:
@@ -172,8 +164,8 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
             return (DomainMatrix([[q.lift(dom)]], (1, 1), dom),
                     DomainMatrix([[r.lift(dom)]], (1, 1), dom))
 
-    x = mat[row, :row].transpose()
-    y = DomainMatrix.from_list([mat.diagonal()[:row]], mat.domain).transpose()
+    x = DomainMatrix([[mat[row, c].element] for c, _ in pivots], (n, 1), mat.domain)
+    y = DomainMatrix([[mat[r, c].element] for c, r in pivots], (n, 1), mat.domain)
     logger.debug(
         f"Degrees of divisors: {[(q.degmin().evalf(), q.degmax().evalf()) for q in y.flat()]}"
     )
@@ -190,10 +182,10 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
         # Select the pivots (see _admissible_pivots): leading terms are
         # reduced first, trailing terms afterwards.
         mode = "leading"
-        cols, ext_deg = _admissible_pivots(mat, rem, row, mode)
+        cols, ext_deg = _admissible_pivots(mat, rem, pivots, mode)
         if not cols:
             mode = "trailing"
-            cols, ext_deg = _admissible_pivots(mat, rem, row, mode)
+            cols, ext_deg = _admissible_pivots(mat, rem, pivots, mode)
 
         # Each pivot row j only contributes its terms at its own leading
         # (trailing) degree w.r.t. the columns of the system, entries of lower
@@ -206,15 +198,16 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
         bl = []
         cl = []
         rl = []
-        for i in range(row):
-            cl.append([mat[j, i].element for j in range(row)])
-            if i not in cols:
+        for k, (c, _) in enumerate(pivots):
+            # entries of all pivot rows in the column of pivot k
+            cl.append([mat[r_l, c].element for _, r_l in pivots])
+            if k not in cols:
                 continue
-            al.append([_term_at_key(mat[j, i].element, ext_deg[j], mat.domain)
-                       for j in cols])
-            r_i = rem[i, 0].element
-            bl.append([r_i.LT() if mode == "leading" else r_i.TT()])
-            rl.append([mat.domain.one if i == j else mat.domain.zero for j in range(row)])
+            al.append([_term_at_key(mat[pivots[l][1], c].element, ext_deg[l], mat.domain)
+                       for l in cols])
+            r_k = rem[k, 0].element
+            bl.append([r_k.LT() if mode == "leading" else r_k.TT()])
+            rl.append([mat.domain.one if k == l else mat.domain.zero for l in range(n)])
 
         if not al:
             logger.debug("Remainder small enough")
@@ -222,8 +215,8 @@ def qpldv(mat: DomainMatrix, row: int) -> tuple[sp.Matrix, sp.Matrix]:
 
         a_mat = DomainMatrix(al, (len(al), len(al)), mat.domain)
         b_vec = DomainMatrix(bl, (len(bl), 1), mat.domain)
-        rej_mat = DomainMatrix(rl, (len(rl), row), mat.domain).transpose()
-        c_mat = DomainMatrix(cl, (row, row), mat.domain)
+        rej_mat = DomainMatrix(rl, (len(rl), n), mat.domain).transpose()
+        c_mat = DomainMatrix(cl, (n, n), mat.domain)
 
         q_num, den = solve_eq_system(a_mat, b_vec)
         q_e, _ = make_entire_vec(q_num, den)
@@ -346,225 +339,254 @@ def make_entire_vec(
     return e_vec, p_vec
 
 
-def get_shift_reduction_transform(mat):
-    l_mat = DomainMatrix.eye(mat.shape[0], domain=mat.domain)
+def _d_degree(e):
+    """ Degree of the quasipolynomial e w.r.t. the coefficient generator. """
+    return max(c.degree() for c in e._numer.values()) - e._denom.degree()
+
+
+def _corner_coefficient(e, key, d_deg):
+    """
+    Coefficient of sigma**key * d**d_deg in e (an element of the ground
+    domain of the coefficient ring), zero if not present.
+    """
+    P = e.ring.domain
+    K = P.domain
+    c = e._numer.get(key)
+    if not c:
+        return K.zero
+    num = c.coeff(P.gens[0] ** (d_deg + e._denom.degree())) if d_deg + e._denom.degree() >= 0 else K.zero
+    return K.quo(num, e._denom.LC) if num else K.zero
+
+
+def shift_interval_order(mat: DomainMatrix) -> list:
+    """
+    Order in which the rows are reduced: ascending shift intervals (largest
+    shift interval over the entries of each row), stable w.r.t. the row index.
+    """
+    L = mat.domain.lattice
+    widths = []
+    for i in range(mat.shape[0]):
+        w = None
+        for x in mat[i, :].to_ddm()[0]:
+            if x:
+                wk = L.sub(x._lead_key(), x._trail_key())
+                w = wk if w is None or L.compare(wk, w) > 0 else w
+        widths.append(w)
+    order = list(range(mat.shape[0]))
+    # insertion sort with the lattice comparison
+    for i in range(1, len(order)):
+        j = i
+        while j > 0 and widths[order[j - 1]] is not None and widths[order[j]] is not None \
+                and L.compare(widths[order[j - 1]], widths[order[j]]) > 0:
+            order[j - 1], order[j] = order[j], order[j - 1]
+            j -= 1
+    return order
+
+
+def select_pivots(mat: DomainMatrix) -> list:
+    """
+    Select a pivot row for every column of a square quasipolynomial matrix.
+
+    A pivot y_j = mat[r_j, j] has to satisfy
+
+    1. deg_d y_j = cdeg_d of column j, such that the quotients of the
+       reduction have deg_d <= 0 and the column degrees w.r.t. d are preserved,
+    2. its term with the highest shift also carries the highest derivative
+       (lc_d = lc_sigma, "corner"), such that the leading coefficient matrices
+       w.r.t. sigma and d commute after the reduction,
+    3. its smallest shift is the smallest shift of its row, such that the
+       trailing terms (delays) of the other rows can be reduced within the
+       shift interval of the pivot. This is not required for the last row, as
+       its pivot is never used for a reduction,
+
+    and the r_j have to be pairwise different. The rows are reduced from top
+    to bottom, each with the pivots of the rows above (see
+    :func:`get_shift_reduction_transform`). To render all these reduction
+    systems solvable, the corner coefficients of the pivots, taken in row
+    order, must form a matrix with regular leading principal submatrices. The
+    assignment is found by backtracking over the columns with the fewest
+    candidates first.
+
+    Returns:
+        List of pairs (column, pivot row), sorted by the pivot rows.
+
+    Raises:
+        ValueError: If no admissible assignment exists.
+    """
+    from .utils import is_generically_regular
+
+    n, m = mat.shape
+    if n != m:
+        raise ValueError("Pivots can only be selected for square matrices")
+    L = mat.domain.lattice
+    K = mat.domain.domain.domain
+
+    a = mat.to_ddm()
+    d_deg = [[_d_degree(a[r][c]) if a[r][c] else None for c in range(n)] for r in range(n)]
+    c_deg = [max(d for d in (d_deg[r][c] for r in range(n)) if d is not None) for c in range(n)]
+
+    row_trail = [L.min_key([x._trail_key() for x in a[r] if x]) for r in range(n)]
+
+    def is_candidate(r, c):
+        e = a[r][c]
+        if not e or d_deg[r][c] != c_deg[c]:
+            return False
+        if r != n - 1 and e._trail_key() != row_trail[r]:
+            return False
+        return _corner_coefficient(e, e._lead_key(), c_deg[c]) != K.zero
+
+    candidates = {c: [r for r in range(n) if is_candidate(r, c)] for c in range(n)}
+    if any(not v for v in candidates.values()):
+        raise ValueError(
+            "No admissible pivot for columns "
+            f"{[c for c, v in candidates.items() if not v]}, "
+            "the matrix is probably not column reduced."
+        )
+
+    def regular_prefixes(assign):
+        """ leading principal submatrices of the corner matrix, row order """
+        piv = sorted(assign.items(), key=lambda cr: cr[1])
+        for k in range(1, len(piv) + 1):
+            sub = piv[:k]
+            cols = [c for c, _ in sub]
+            rows_lead = [L.max_key([a[r][c]._lead_key() for c in cols if a[r][c]])
+                         for _, r in sub]
+            T = DomainMatrix(
+                [[_corner_coefficient(a[r][c], lk, c_deg[c]) if a[r][c] else K.zero
+                  for (_, r), lk in zip(sub, rows_lead)] for c in cols],
+                (k, k), K,
+            )
+            if not is_generically_regular(T):
+                return False
+        return True
+
+    cols_sorted = sorted(range(n), key=lambda c: len(candidates[c]))
+
+    def backtrack(i, assign, used):
+        if i == n:
+            return dict(assign) if regular_prefixes(assign) else None
+        c = cols_sorted[i]
+        for r in candidates[c]:
+            if r in used:
+                continue
+            assign[c] = r
+            used.add(r)
+            res = backtrack(i + 1, assign, used)
+            if res is not None:
+                return res
+            del assign[c]
+            used.discard(r)
+        return None
+
+    assign = backtrack(0, {}, set())
+    if assign is None:
+        raise ValueError("No admissible pivot assignment found")
+    return sorted(assign.items(), key=lambda cr: cr[1])
+
+
+def get_shift_reduction_transform(mat, pivots: list = None):
+    """
+    Compute the input transformation L such that the shifts of L * mat are
+    reduced.
+
+    The rows are processed from top to bottom, each one is reduced by the
+    pivots (pairs (column, pivot row)) of the rows above. Default: the
+    diagonal elements as pivots.
+
+    Returns:
+        Tuple (L * mat, L).
+    """
+    n = mat.shape[0]
+    if pivots is None:
+        pivots = [(j, j) for j in range(n)]
+
+    l_mat = DomainMatrix.eye(n, domain=mat.domain)
     red_mat = mat.copy()
-    for i in range(1, mat.shape[0]):
-        qe, _ = qpldv(red_mat, i)
+    for row in range(1, n):
+        avail = [(c, r) for c, r in pivots if r < row]
+        if not avail:
+            continue
+        qe, _ = qpldv(red_mat, row, avail)
         # follow a possible extension of the coefficient ring by the division
         if qe.domain != red_mat.domain:
             red_mat, l_mat = red_mat.convert_to(qe.domain), l_mat.convert_to(qe.domain)
-        li_mat = DomainMatrix.eye(mat.shape[0], domain=red_mat.domain)
-        for j in range(i):
-            li_mat[i, j] = -qe[j, 0].element
+        li_mat = DomainMatrix.eye(n, domain=red_mat.domain)
+        for idx, (_, r) in enumerate(avail):
+            li_mat[row, r] = -qe[idx, 0].element
         red_mat = li_mat * red_mat
         l_mat = li_mat * l_mat
     return red_mat, l_mat
 
 
-def reduce_matrix_shifts(mat: DomainMatrix, check_cform=True
-                         ) -> tuple[sp.Matrix, sp.Matrix]:
-    if check_cform:
-        check_canonical_form(mat)
-
-    red_mat, l_mat = get_shift_reduction_transform(mat)
-    return red_mat, l_mat
-
-
-def canonical_form(
-    mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol
-) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
+def align_row_offsets(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
     """
-    Apply row and colum permutations to bring mat into canonical form
+    Shift the rows such that their smallest shifts coincide.
 
-    In Detail:
-    * Sort rows such that the shift intervals are ascending
-    * Sort columns such that the highest poly degrees appear on the main diagonal
-    * Homogenise the leading row delays
+    Row i is multiplied by sigma**(o_max - o_i), where o_i is the smallest
+    shift of row i and o_max the largest of them. Thus, only predictions are
+    introduced and all shifts stay in the shift lattice of mat (in contrast
+    to aligning the rows to the mean of the o_i). For matrices whose rows all
+    start at the same shift (e.g. delay-free ones starting at 0), D is the
+    identity.
+
+    Returns:
+        Tuple (D * mat, D) with the diagonal input transformation D.
     """
-    m, l_mat = sort_shift_intervals(mat, q_gen)
-    m, hom_trafo = homogenise_leading_shifts(m, q_gen, mode="delay")
-    m, r_mat = move_col_degrees_on_diagonal(m, p_gen, q_gen)
-    return hom_trafo * l_mat, m, r_mat
+    ring = mat.domain
+    lat = ring.lattice
+    P = ring.domain
+    offsets = [lat.min_key([x._trail_key() for x in row if x]) for row in mat.to_ddm()]
+    o_max = lat.max_key(offsets)
+    shifts = [ring.dtype(ring, {lat.sub(o_max, o): P.one}, P.one, False) for o in offsets]
+    d_mat = DomainMatrix.diag(shifts, ring)
+    if all(o == o_max for o in offsets):
+        return mat, d_mat
+    return d_mat * mat, d_mat
 
 
-def sort_shift_intervals(
-    mat: sp.Matrix, q_gen: sp.Symbol
-) -> tuple[sp.Matrix, sp.Matrix]:
+def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
     """
-    Compute a permutation that sorts the leading row degrees w.r.t shifts ascendingly
+    Homogenise the shifts of a square quasipolynomial matrix by an input
+    transformation, i.e. compute L such that L * mat is reduced.
+
+    No preliminary transformations are required, all row operations are
+    collected in L:
+
+    1. the smallest shifts of the rows are aligned by D
+       (:func:`align_row_offsets`),
+    2. the rows are sorted by their shift intervals via the permutation P
+       (:func:`shift_interval_order`),
+    3. the pivots are selected (:func:`select_pivots`) and the rows are
+       reduced from top to bottom by L_r (:func:`get_shift_reduction_transform`),
+    4. the original row order is restored by P^T.
+
+    Hence, L = P^T L_r P D. In particular, no column permutations (i.e. no
+    transformations of the flat output) are applied.
+
+    Returns:
+        Tuple (L * mat, L).
     """
-    # extract row degrees
-    (_, ld), (_, td) = get_matrix_terms(mat, q_gen)
-    cd = ld - td
-    r_degs = [max([cd[r, c] for c in range(cd.shape[1])]) for r in range(cd.shape[0])]
+    n = mat.shape[0]
+    ring = mat.domain
 
-    # sort them
-    r_pair = list(enumerate(r_degs))
-    r_pair.sort(key=lambda x: x[1])
-    r_order, _ = zip(*r_pair)
+    # 1) align the smallest shifts of the rows
+    mat_a, d_mat = align_row_offsets(mat)
 
-    # build permutation matrix
-    perm = sp.combinatorics.Permutation(r_order)
-    l_mat = sp.PermutationMatrix(perm).as_explicit()
-    l_mat = DomainMatrix.from_Matrix(l_mat)
+    # 2) sort the rows by their shift intervals
+    order = shift_interval_order(mat_a)
+    p_mat = DomainMatrix.eye(n, ring).extract(order, list(range(n)))   # row k = e_order[k]
+    mat_p = p_mat * mat_a
 
-    return l_mat * mat, l_mat
+    # 3) select the pivots and reduce
+    pivots = select_pivots(mat_p)
+    logger.debug(f"Row order: {order}, pivots (column, row) of the sorted matrix: {pivots}")
+    red_p, l_r = get_shift_reduction_transform(mat_p, pivots)
 
-
-def move_col_degrees_on_diagonal(
-    mat: DomainMatrix,
-    p_gen: sp.Symbol,
-    q_gen: sp.Symbol,
-) -> tuple[sp.Matrix, sp.Matrix]:
-    """
-    Compute a permutation that moves the highest derivatives from each column on the main diagonal
-    """
-    (qlc, qld), (qtc, qtd) = get_matrix_terms(mat, q_gen)
-    qt_row_degs = [
-        min([qtd[r, c] for c in range(mat.shape[1])]) for r in range(mat.shape[0])
-    ]
-    # ql_row_degs = [max(qld[r, :]) for r in range(mat.shape[0])]
-
-    # make sure that we work with homogenised delays
-    assert all([trd == qt_row_degs[0] for trd in qt_row_degs])
-
-    # extract column degrees but only look at coefficients of largest predictions
-    plc, pld = get_leading_term_matrix(qlc, p_gen)
-    p_col_degs = [
-        max([pld[r, c] for r in range(pld.shape[0])]) for c in range(pld.shape[1])
-    ]
-
-    # check compatibilities
-    r_compat = [set() for c in range(pld.shape[1])]
-    for r in range(pld.shape[0]):
-        for c in range(pld.shape[1]):
-            # element must have col degree
-            if pld[r, c] != p_col_degs[c]:
-                continue
-            # element must have leading row delay-degree
-            if r < pld.shape[0] - 1 and qtd[r, c] != qt_row_degs[r]:
-                continue
-            r_compat[c].add(r)
-    if any([not s for s in r_compat]):
-        raise ValueError(
-            "Properties not obtainable by reordering, Matrix is probably not column reduced."
-        )
-
-    col_compat = list(zip(list(range(pld.shape[1])), r_compat))
-
-    # sort entries first that only fit a few rows
-    col_compat.sort(key=lambda x: len(x[1]))
-
-    # select columns
-    qlc_tent = qlc.copy() * 0
-    new_cols = [None] * mat.shape[1]
-    for i in range(mat.shape[1]):
-        c, adm_rs = col_compat[i]
-        for r in adm_rs:
-            if new_cols[r] is None:
-                # check if placement results in well posed system
-                for _r in range(qlc_tent.shape[0]):
-                    t_elem = qlc[_r, r]
-                    qlc_tent[_r, i] = (
-                        t_elem.element if isinstance(t_elem, DomainScalar) else t_elem
-                    )
-                if len(adm_rs) > 1 and qlc_tent[: i + 1, : i + 1].rank() < i + 1:
-                    continue
-
-                # fix the row
-                new_cols[r] = c
-
-                # remove row from compatibility list and sort again
-                for j in range(len(col_compat)):
-                    col_compat[j][1].discard(r)
-                col_compat.sort(key=lambda x: len(x[1]))
-                break
-        else:
-            raise ValueError
-    assert all(
-        [qlc_tent[:i, :i].rank() == i for i in range(1, min(qlc_tent.shape) + 1)]
-    )
-
-    # build permutation matrix
-    perm = sp.combinatorics.Permutation(new_cols)
-    r_mat = sp.PermutationMatrix(perm).as_explicit().T
-    r_mat = DomainMatrix.from_Matrix(r_mat)
-    return mat * r_mat, r_mat
-
-
-def homogenise_leading_shifts(mat, q_gen, mode):
-    (_, ld), (_, td) = get_matrix_terms(mat, q_gen)
-    if mode == "delay":
-        r_degs = [
-            min([td[r, c] for c in range(mat.shape[1])]) for r in range(mat.shape[0])
-        ]
-    elif mode == "pred":
-        r_degs = [
-            max([ld[r, c] for c in range(mat.shape[1])]) for r in range(mat.shape[0])
-        ]
-    else:
-        raise ValueError(f"Unknown mode {mode}")
-
-    mean = sum(r_degs) / len(r_degs)
-    # the shifts by the mean degree are in general not in the lattice of mat
-    # (e.g. 1/3 of a lattice vector), hence the lattice is refined
-    ring = mat.domain.with_shifts([mean - rd for rd in r_degs])
-    mat = mat.convert_to(ring)
-    shifts = [ring({mean - rd: 1}) for rd in r_degs]
-    l_mat = DomainMatrix.diag(shifts, ring)
-    mh = l_mat * mat
-    # mh.simplify()
-    return mh, l_mat
-
-
-def check_canonical_form(mat: DomainMatrix):
-    """
-    Check if a matrix m is in canonical form
-
-    This includes two checks:
-    - the highest derivative degrees in each column must occur on the main diagonal
-    - the shift diameters are increasing for each row
-    """
-    q_gen = mat.domain.symbols[0]
-    p_gen = mat.domain.domain.symbols[0]
-    
-    # 1: highest derivatives on the main diagonal
-    check_col_degrees_on_diagonal(mat, p_gen, q_gen)
-
-    # 2: shifts
-    (l_cffs, l_degs), (t_cffs, t_degs) = get_matrix_terms(mat, q_gen)
-    s_degs = l_degs - t_degs
-    row_degs = [
-        max([s_degs[r, c] for c in range(mat.shape[1])]) for r in range(mat.shape[0])
-    ]
-    row_degs_m = [
-        min([t_degs[r, c] for c in range(mat.shape[1])]) for r in range(mat.shape[0])
-    ]
-
-    # 2a: leading delays of each row must be the same
-    if not all(row_degs_m[0] == rd for rd in row_degs_m):
-        raise ValueError("Leading row delays are not equal. Homogenise first.")
-
-    # 2b: leading shifts of each row must be ascending
-    if row_degs != sorted(row_degs):
-        raise ValueError("Leading row shift intervals must be ascending.")
-
-
-def check_col_degrees_on_diagonal(
-    mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol = None
-) -> Any:
-    if q_gen is not None:
-        q_cffs, q_degs = get_leading_term_matrix(mat, q_gen)
-        lccm = get_lccm(q_cffs, p_gen)
-    else:
-        lccm = get_lccm(mat, p_gen)
-
-    if not all([lccm[i, i] != 0 for i in range(lccm.shape[0])]):
-        raise ValueError(
-            f"Given matrix does not have highest degrees w.r.t {p_gen} on the main diagonal."
-        )
-    return True
+    # 4) restore the original row order
+    if l_r.domain != ring:
+        p_mat, d_mat = p_mat.convert_to(l_r.domain), d_mat.convert_to(l_r.domain)
+    p_inv = p_mat.transpose()
+    return p_inv * red_p, p_inv * l_r * p_mat * d_mat
 
 
 def eliminate_predictions_ur_post(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:

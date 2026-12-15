@@ -8,10 +8,7 @@ from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
 from chimera.algos import (
-    canonical_form,
-    check_col_degrees_on_diagonal,
     make_entire_vec,
-    move_col_degrees_on_diagonal,
     qpld, qpldv,
     get_shift_reduction_transform,
     reduce_matrix_shifts,
@@ -246,13 +243,9 @@ def _run_reduction_test(case):
     show_matrix_degree(m)
     show_matrix_degrees(m)
 
-    l, m, r = canonical_form(m, s, sigma)
-    print("In canonical form:")
-    show_matrix_degree(m)
-    show_matrix_degrees(m)
-
-    # the actual function call
+    # the actual function call (no preliminary transformations required)
     mrg, lg = reduce_matrix_shifts(m)
+    assert (lg * m - mrg).is_zero_matrix
     # sp.pprint(lg.to_Matrix())
 
     print("Reduction results:")
@@ -687,44 +680,6 @@ def _cases_4x4():
 @pytest.mark.parametrize("case", _cases_4x4())
 def test_reduce_matrix_shifts_4x4(case):
     _run_reduction_test(case() if callable(case) else case)
-
-
-def test_move_col_degrees_on_diagonal():
-    mats = []
-
-    # add manual reproducers
-    mat = sp.Matrix(
-        [
-            [
-                5 * s ** 2 + s * (-4 * s - 3) / 5 + 3 * s - 1,
-                -(s ** 3) - 2 * s ** 2 - 3 * s - 3,
-                -4 * s - 3,
-            ],
-            [
-                -(s ** 3) + s * (5 * s ** 2 - 1) / 5 - s - 4,
-                3 * s ** 3 - 2 * s ** 2 - 5 * s - 3,
-                5 * s ** 2 - 1,
-            ],
-            [s * (3 * s + 3) / 5 + 5 * s - 3, 4 * s ** 2 + 2 * s - 2, 3 * s + 3],
-        ]
-    )
-    mats.append(mat)
-
-    # add some random ones
-    for k in range(1, 5):
-        rand_mat = random_col_reduced_mat(k, k, k, -10, 10, s)
-        mats.append(rand_mat)
-
-    def _run_test(_m):
-        print(_m)
-        res, r_mat = move_col_degrees_on_diagonal(_m, s, sigma)
-        assert check_col_degrees_on_diagonal(res, s)
-
-    coeff_dom = sp.EX.poly_ring(s)
-    qp_ring = QuasiPolynomialRing(coeff_dom, sigma)
-    for m in mats:
-        dm = qp_ring.from_matrix(m)
-        _run_test(dm)
 
 
 _QPLD_X = [
