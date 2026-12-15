@@ -231,18 +231,6 @@ def _run_reduction_test(case):
     init_state_dim = sum(cd)
     print(f"Initial state dimension: {init_state_dim} ({init_state_dim.evalf()})")
 
-    print("Coupling matrix Q1:")
-    sp.pprint(q1_mat)
-    print("After preliminary trafo:")
-    q1_mat = q1_mat.to_DM().to_field()
-    L, U, p = q1_mat[:, ::-1].lu()
-    P = sp.eye(q1_mat.shape[0]).permuteFwd(p).to_DM(qp_ring)
-    q1b = L.inv() * P * q1_mat
-    sp.pprint(q1b.to_Matrix())
-    m = L.inv() * P * m
-    show_matrix_degree(m)
-    show_matrix_degrees(m)
-
     # the actual function call (no preliminary transformations required)
     mrg, lg = reduce_matrix_shifts(m)
     assert (lg * m - mrg).is_zero_matrix

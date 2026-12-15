@@ -518,6 +518,99 @@ def get_shift_reduction_transform(mat, pivots: list = None):
     return red_mat, l_mat
 
 
+def _row_echelon_transform(mat: DomainMatrix) -> DomainMatrix:
+    """
+    Transformation T (row permutations and eliminations below the pivots,
+    i.e. unit lower triangular times a permutation) such that T * mat is in
+    row echelon form. Columns without a pivot are skipped, which is why
+    ``DomainMatrix.lu`` (pivot of column k always in row k) cannot be used for
+    matrices with linearly dependent columns. The pivot rule is the same as
+    for ``lu``: the current row if its entry is nonzero, otherwise the first
+    nonzero one below. Hence, for a matrix with full column rank, T equals
+    L^-1 P of its LU decomposition.
+    """
+    F = mat.domain
+    n, m = mat.shape
+    a = [list(r) for r in mat.to_ddm()]
+    t = [[F.one if i == j else F.zero for j in range(n)] for i in range(n)]
+    row = 0
+    for col in range(m):
+        if row == n:
+            break
+        piv = next((r for r in range(row, n) if a[r][col]), None)
+        if piv is None:
+            continue
+        if piv != row:
+            a[row], a[piv] = a[piv], a[row]
+            t[row], t[piv] = t[piv], t[row]
+        for r in range(row + 1, n):
+            if a[r][col]:
+                f = F.quo(a[r][col], a[row][col])
+                a[r] = [x - f * y for x, y in zip(a[r], a[row])]
+                t[r] = [x - f * y for x, y in zip(t[r], t[row])]
+        row += 1
+    return DomainMatrix(t, (n, n), F)
+
+
+def delay_echelon_transform(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
+    """
+    Constant row transformation that brings the delays of the rows into a
+    staircase form: one row contains all delays, the next one no longer the
+    largest, ..., the last one only the smallest delay.
+
+    For G = P(rho) D(d) - Q_1 Delta(delta) H(d) this corresponds to the LU
+    decomposition of Q_1 (columns ordered by decreasing delay), but only uses
+    G: the coefficient of a delay delta**tau_j in G is the rank one matrix
+    -Q_1[:, j] H_j(d), hence the coefficients of the highest derivative of its
+    columns are multiples of Q_1[:, j]. These constant vectors are stacked in
+    the order of decreasing delays and brought into row echelon form (see
+    :func:`_row_echelon_transform`). As column scalings and multiples of
+    already present columns do not alter the eliminations, the result equals
+    the transformation obtained from Q_1. Delays are the negative shift
+    exponents; for matrices without delays, T is the identity.
+
+    Returns:
+        Tuple (T * mat, T).
+    """
+    ring = mat.domain
+    lat = ring.lattice
+    P = ring.domain
+    K = P.domain
+    s = P.gens[0]
+    n = mat.shape[0]
+    a = mat.to_ddm()
+
+    keys = {k for row in a for x in row if x for k in x._numer}
+    delays = [k for k in keys if lat.compare(k, lat.zero) < 0]
+    # largest delay (most negative exponent) first
+    delays.sort(key=lambda k: float(lat.value(k)))
+    if not delays:
+        return mat, DomainMatrix.eye(n, ring)
+
+    cols = []
+    for k in delays:
+        for c in range(n):
+            entries = [a[r][c]._numer.get(k) if a[r][c] else None for r in range(n)]
+            degs = [e.degree() for e in entries if e]
+            if not degs:
+                continue
+            d_max = max(degs)
+            cols.append([
+                K.quo(e.coeff(s**d_max), a[r][c]._denom.LC) if e else K.zero
+                for r, e in enumerate(entries)
+            ])
+
+    F = K if K.is_Field else K.get_field()
+    m = DomainMatrix([[F.convert_from(cols[j][r], K) for j in range(len(cols))]
+                      for r in range(n)], (n, len(cols)), F)
+    t = _row_echelon_transform(m)
+    t_mat = DomainMatrix(
+        [[ring.ground_new(K.convert_from(x, F)) for x in row] for row in t.to_ddm()],
+        (n, n), ring,
+    )
+    return t_mat * mat, t_mat
+
+
 def align_row_offsets(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
     """
     Shift the rows such that their smallest shifts coincide.
@@ -552,6 +645,8 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
     No preliminary transformations are required, all row operations are
     collected in L:
 
+    0. the delays of the rows are brought into a staircase form by the
+       constant transformation T (:func:`delay_echelon_transform`),
     1. the smallest shifts of the rows are aligned by D
        (:func:`align_row_offsets`),
     2. the rows are sorted by their shift intervals via the permutation P
@@ -560,7 +655,7 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
        reduced from top to bottom by L_r (:func:`get_shift_reduction_transform`),
     4. the original row order is restored by P^T.
 
-    Hence, L = P^T L_r P D. In particular, no column permutations (i.e. no
+    Hence, L = P^T L_r P D T. In particular, no column permutations (i.e. no
     transformations of the flat output) are applied.
 
     Returns:
@@ -569,8 +664,11 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
     n = mat.shape[0]
     ring = mat.domain
 
+    # 0) staircase form of the delays
+    mat_t, t_mat = delay_echelon_transform(mat)
+
     # 1) align the smallest shifts of the rows
-    mat_a, d_mat = align_row_offsets(mat)
+    mat_a, d_mat = align_row_offsets(mat_t)
 
     # 2) sort the rows by their shift intervals
     order = shift_interval_order(mat_a)
@@ -584,9 +682,9 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
 
     # 4) restore the original row order
     if l_r.domain != ring:
-        p_mat, d_mat = p_mat.convert_to(l_r.domain), d_mat.convert_to(l_r.domain)
+        p_mat, d_mat, t_mat = (x.convert_to(l_r.domain) for x in (p_mat, d_mat, t_mat))
     p_inv = p_mat.transpose()
-    return p_inv * red_p, p_inv * l_r * p_mat * d_mat
+    return p_inv * red_p, p_inv * l_r * p_mat * d_mat * t_mat
 
 
 def eliminate_predictions_ur_post(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
