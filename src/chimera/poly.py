@@ -189,6 +189,8 @@ def col_gcd(
     a = P[r, c].element
     # element to zero
     b = P[r, i].element
+    if not b:
+        return P, U
     # Extended GCD: s*a + t*b = g
     s, t, g = R.gcdex(a, b)
     # Normalize g to be monic
@@ -225,6 +227,8 @@ def row_gcd(
     a = P[r, c].element
     # element to zero
     b = P[i, c].element
+    if not b:
+        return P, U
     # Extended GCD: s*a + t*b = g
     s, t, g = R.gcdex(a, b)
     # Normalize g to be monic
@@ -478,12 +482,18 @@ def column_reduced_form(
 
 
 
-def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
+def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False,
+                  with_inverse: bool = False):
     """
     Return (M U, U, cdegs) with M U column reduced.
 
     U is unimodular over K[d] (K = fraction field of K0): det U is a nonzero
     element of K0, i.e. a nonzero real constant.
+
+    If ``with_inverse`` is set, the tuple (V, den) with U^-1 = V / den,
+    V over K0[d] and den in K0, is appended. It is accumulated from the
+    inverses of the elementary column operations and, thus, requires no
+    division.
     """
 
     def _deg(p):
@@ -495,6 +505,8 @@ def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
     rows, n = m.shape
     M = [list(r) for r in m.to_dense().rep.to_ddm()]
     U = [list(r) for r in DomainMatrix.eye(n, R).to_dense().rep.to_ddm()]
+    V = [list(r) for r in DomainMatrix.eye(n, R).to_dense().rep.to_ddm()]
+    den = K0.one
     for _ in range(max_iter):
         k = [max(_deg(M[i][j]) for i in range(rows)) for j in range(n)]
         lc = [[M[i][j].coeff(d**k[j]) if k[j] >= 0 else K0.zero for j in range(n)]
@@ -505,7 +517,10 @@ def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
             print("  k =", k, "max #terms in lccm:",
                   max(len(x.terms()) for r in lc for x in r if x), flush=True)
         if ns.shape[0] == 0:
-            return DomainMatrix(M, (rows, n), R), DomainMatrix(U, (n, n), R), k
+            res = DomainMatrix(M, (rows, n), R), DomainMatrix(U, (n, n), R), k
+            if with_inverse:
+                res = res + ((DomainMatrix(V, (n, n), R), den),)
+            return res
         a = ns.to_ddm()[0]
         js = max((j for j in range(n) if a[j]), key=lambda j: k[j])
         aj = R.ring.ground_new(a[js])
@@ -522,6 +537,15 @@ def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
                 for i in range(nr):
                     X[i][js] += f * X[i][j]
 
+        # inverse: row_j <- a_js row_j - f_j row_js (j != js), den <- a_js den
+        if with_inverse:
+            for j in range(n):
+                if j == js:
+                    continue
+                f = R.ring.ground_new(a[j]) * d**(k[js] - k[j]) if a[j] else R.zero
+                V[j] = [aj * v - f * w for v, w in zip(V[j], V[js])]
+            den = den * a[js]
+
         # remove the content (gcd over K0 of all coefficients) of column js
         g = K0.zero
         for X, nr in ((M, rows), (U, n)):
@@ -534,6 +558,8 @@ def column_reduce(m: DomainMatrix, max_iter: int = 100, verbose: bool = False):
             for X, nr in ((M, rows), (U, n)):
                 for i in range(nr):
                     X[i][js] = X[i][js].quo_ground(g)
+            if with_inverse:
+                V[js] = [g * v for v in V[js]]
     raise RuntimeError("no convergence")
 
 

@@ -8,7 +8,9 @@ from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
 from chimera.algos import (
+    augment_boundary_matrix,
     delay_echelon_transform,
+    eliminate_delays,
     make_entire_vec,
     qpld, qpldv,
     get_shift_reduction_transform,
@@ -19,6 +21,8 @@ from chimera.poly import random_col_reduced_mat
 from chimera.qpoly import ExpModCoefficient, QuasiPolynomialRing
 from chimera.utils import (
     get_lccm,
+    get_leading_column_degrees,
+    is_generically_regular,
     get_matrix_terms,
     show_matrix_degree,
     show_matrix_degrees,
@@ -804,3 +808,67 @@ def test_qpld(x, y):
     err = xp - qp * yp - rp
     print(f"error: {err}")
     assert err.is_zero
+
+
+def _run_delay_elimination_test(case):
+    """
+    Eliminate the delays of the input parametrisation G of a reduction test
+    case by the output transformation from the augmented boundary matrix and
+    check that G R^-1 is delay-free and column reduced.
+    """
+    d_mat, n_mat, c_mat, q0_mat, q1_mat, tau_m, tau_p = case
+    n, n_pos = d_mat.shape[0], q0_mat.shape[0]
+
+    # delays (negative exponents tau_p) in ascending order, i.e. a consistent
+    # permutation of the plus states
+    order = sorted(range(n_pos), key=lambda i: -tau_p[i])
+    q0_mat, c_mat, q1_mat = q0_mat[order, :], c_mat[order, :], q1_mat[:, order]
+    tau_p = [tau_p[i] for i in order]
+
+    pred_mat = sp.diag(*[sigma ** t for t in tau_m])
+    delay_mat = sp.diag(*[sigma ** t for t in tau_p])
+    h_mat = (q0_mat @ d_mat + c_mat @ n_mat).expand()
+    g_mat = (pred_mat @ d_mat - q1_mat @ delay_mat @ h_mat).expand()
+
+    P = sp.QQ[s]
+    g_q = QuasiPolynomialRing(P, sigma).from_matrix(g_mat)
+    Q = g_q.domain
+    w, _, dstar = augment_boundary_matrix(
+        d_mat.to_DM(P), h_mat.to_DM(P), q0_mat.to_DM(sp.QQ), delay_mat.to_DM(Q))
+    w_bar, _, r_inv = eliminate_delays(w, dstar, forward=False)
+    dom = r_inv.domain
+    L, zero = dom.lattice, dom.zero_key
+
+    # Delta* W = W_bar R, R^-1 only contains predictions
+    assert (dstar.convert_to(dom) * w.convert_to(dom) * r_inv - w_bar).is_zero_matrix
+    assert all(L.compare(e._trail_key(), zero) >= 0 for e in r_inv.to_dense().flat() if e)
+
+    # G R^-1 is delay-free
+    gt = g_q.convert_to(dom) * r_inv
+    assert all(L.compare(e._trail_key(), zero) >= 0 for e in gt.to_dense().flat() if e)
+
+    # ... and column reduced w.r.t. d with the column degree sum of D
+    assert is_generically_regular(get_lccm(gt, s))
+    cdegs_d = [max(sp.degree(e, s) for e in d_mat[:, j] if e != 0) for j in range(n)]
+    assert sum(get_leading_column_degrees(gt, s)) == sum(cdegs_d)
+
+
+# Delay elimination cases not finishing within a minute: shift lattices of
+# rank 3 to 5 with moduli without rational roots yield 12 to 24 opaque
+# generators, over which the column reduction (R_3) is expensive.
+DELAY_SLOW_CASES = {"3x3-1", "4x4-1", "4x4-2", "4x4-3"}
+
+
+def _cases_delay_elimination():
+    """ Reduction test cases with own slow marks (random ones are slow). """
+    cs = []
+    for p in _cases_2x2() + _cases_3x2() + _cases_3x3() + _cases_4x4():
+        slow = p.id in DELAY_SLOW_CASES or "random" in p.id
+        cs.append(pytest.param(*p.values, id=p.id,
+                               marks=[pytest.mark.slow] if slow else []))
+    return cs
+
+
+@pytest.mark.parametrize("case", _cases_delay_elimination())
+def test_eliminate_delays(case):
+    _run_delay_elimination_test(case() if callable(case) else case)

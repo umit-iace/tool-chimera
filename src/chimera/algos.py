@@ -9,14 +9,12 @@ from typing import Any
 import sympy as sp
 from sympy.polys.matrices import DomainMatrix
 
-from .poly import column_reduced_form, echelon_form
+from .poly import echelon_form
 from .qpoly import QuasiPolynomialElement, ShiftLattice, convert_poly, hermite_interpolants
-from .utils import (
-    factor_diag_post,
-)
 
 __all__ = [
     "qpldv",
+    "augment_boundary_matrix",
     "eliminate_delays",
     "reduce_matrix_shifts",
 ]
@@ -745,46 +743,156 @@ def eliminate_predictions_ur_post(mat: DomainMatrix) -> tuple[DomainMatrix, Doma
     return res, r_mat
 
 
+def augment_boundary_matrix(
+    d_mat: DomainMatrix, h_mat: DomainMatrix, q0_mat: DomainMatrix, delay_mat: DomainMatrix
+) -> tuple[DomainMatrix, DomainMatrix, DomainMatrix]:
+    """
+    Augment the boundary matrix H = Q0 D + C N to a square matrix.
+
+    With the annihilator Q0^perp of Q0 (basis of ker Q0 in reduced row echelon
+    form), this yields
+
+        W = [Q0^perp D; H],  S = [Q0^perp; Q0],  Delta* = blockdiag(I, Delta),
+
+    such that Delta H = E Delta* W with E = [0 I] selecting the last rows.
+
+    Args:
+        d_mat: Input parametrisation D(d) of the ODE (n- x n-) over K[d].
+        h_mat: Boundary matrix H(d) (n+ x n-) over K[d].
+        q0_mat: Boundary coupling Q0 (n+ x n-) of full row rank over K.
+        delay_mat: Diagonal delay matrix Delta (n+ x n+) over a
+            quasipolynomial ring, delays sorted ascending.
+
+    Returns:
+        Tuple (W, S, Delta*) over the domains of D, Q0 and Delta.
+    """
+    n = d_mat.shape[0]
+    n_pos = q0_mat.shape[0]
+    if q0_mat.rank() != n_pos:
+        raise ValueError("Q0 must have full row rank")
+    K = q0_mat.domain
+    if n > n_pos:
+        q0_anh = q0_mat.to_field().nullspace().rref()[0].convert_to(K)
+    else:
+        q0_anh = DomainMatrix.zeros((0, n), K)
+    s_mat = q0_anh.vstack(q0_mat)
+    P = d_mat.domain
+    w_mat = (q0_anh.convert_to(P) * d_mat).vstack(h_mat.convert_to(P))
+    Q = delay_mat.domain
+    delay_star = DomainMatrix.diag(
+        list(DomainMatrix.eye(n - n_pos, Q).to_dense().diagonal())
+        + list(delay_mat.to_dense().diagonal()), Q)
+    return w_mat, s_mat, delay_star
+
+
+def _unimodular_inverse(mat: DomainMatrix) -> DomainMatrix:
+    """ Inverse of a matrix over a quasipolynomial ring with constant det. """
+    adj, det = mat.adj_det()
+    if not det:
+        raise ValueError("Matrix is singular")
+    return adj * det ** -1
+
+
+def _unit_triangular_inverse(mat: DomainMatrix) -> DomainMatrix:
+    """ Inverse of I + M with nilpotent M via the finite sum of (-M)**k. """
+    n = mat.shape[0]
+    eye = DomainMatrix.eye(n, mat.domain).to_dense()
+    m_neg = eye - mat.to_dense()
+    res, term = eye, eye
+    for _ in range(n - 1):
+        term = term * m_neg
+        res = res + term
+    return res
+
+
 def eliminate_delays(
-    w_mat: sp.Matrix, del_mat: sp.Matrix, p_gen: sp.Symbol, q_gen: sp.Symbol
-) -> tuple[sp.Matrix, sp.Matrix, sp.Matrix]:
+    w_mat: DomainMatrix, delay_mat: DomainMatrix, forward: bool = True
+) -> tuple[DomainMatrix, DomainMatrix | None, DomainMatrix]:
     """
-    Compute transformation that will eliminate all delays in a given system
+    Compute the output transformation R that eliminates the delays.
 
-    Parameters
-    ----------
-    w_mat
-    del_mat
-    p_gen
-    q_gen
+    Following the paper (delay elimination by output transformation), the
+    delays are shifted to the right in Delta* W, i.e.
 
-    Returns
-    -------
-    wt_mat, r_mat, ri_mat
+        Delta* W = W_bar R,   R = R_3 R_2 Delta* R_1,
+
+    with a column reduced, shift-free W_bar. The steps are
+
+    1. triangularisation: W_1 = W R_1^-1 upper triangular (over K[d]),
+    2. transposition: Delta* W_1 = W_1* Delta* with the graded matrix
+       W_1* = Delta* W_1 Delta*^-1, which only contains predictions,
+    3. elimination of the predictions: W_2 = W_1* R_2^-1 by quasipolynomial
+       long division by the diagonal elements (see
+       :func:`eliminate_predictions_ur_post`),
+    4. restoring column reducedness: W_bar = W_2 R_3^-1 (over K[d]).
+
+    Hence, R only contains delays and R^-1 only predictions, and
+    det R = c * det Delta*.
+
+    Args:
+        w_mat: Square, regular matrix W(d) over K[d], e.g. the augmented
+            boundary matrix (see :func:`augment_boundary_matrix`).
+        delay_mat: Diagonal delay matrix Delta* over a quasipolynomial ring
+            with coefficient ring K[d], delays sorted ascending.
+        forward: If False, R is not computed (None is returned instead). As
+            det R_3 is in general a nontrivial element of the extended
+            coefficient ring, R contains the scalar denominator 1 / det R_3,
+            which renders its computation considerably more expensive than
+            the one of R^-1.
+
+    Returns:
+        Tuple (W_bar, R, R^-1) over a common quasipolynomial ring, which may
+        extend the coefficient ring by the generators required to render the
+        quotients entire.
     """
-    # print("Step 0: Original matrices")
-    # print(h_mat)
-    # print(del_mat)
+    from .poly import column_reduce
+    from .qpoly import lower_to_polynomial_matrix
 
-    # print("Step 1a: Echelon form")
-    w1, r1i = echelon_form(w_mat, p_gen, mode="post")
+    n = w_mat.shape[0]
+    if w_mat.shape != (n, n) or delay_mat.shape != (n, n) or not delay_mat.is_diagonal:
+        raise ValueError("Expected a square W and a diagonal delay matrix of equal size")
+    Q = delay_mat.domain.unify(w_mat.domain)
+    delay_mat = delay_mat.convert_to(Q)
+    L = Q.lattice
+    diag = list(delay_mat.to_dense().diagonal())
+    if not all(e.is_monomial for e in diag):
+        raise ValueError("The delay matrix must be diagonal with monomial entries")
+    keys = [e._lead_key() for e in diag]
+    if any(L.compare(k, Q.zero_key) > 0 for k in keys):
+        raise ValueError("The delay matrix must only contain delays")
+    if any(L.compare(keys[i + 1], keys[i]) > 0 for i in range(n - 1)):
+        raise ValueError("The delays must be sorted in ascending order")
 
-    # print("Step 1b: Factor out delay matrix")
-    w1p = factor_diag_post(del_mat @ w1, del_mat)
+    # 1) triangularisation by unimodular column operations over K[d]
+    P = w_mat.domain
+    x = P.symbols[0]
+    w1_mat, r1_inv = echelon_form(w_mat, x, domain=P.domain, mode="post")
+    w1_mat, r1_inv = w1_mat.to_DM(P), r1_inv.to_DM(P)
+    if not w1_mat.is_upper or any(not w1_mat[i, i].element for i in range(n)):
+        raise ValueError("W is singular")
 
-    # print("Step 2: Eliminate delays")
-    w2, r2i = eliminate_predictions_ur_post(w1p)
+    # 2) transposition: W_1* = Delta* W_1 Delta*^-1 is graded
+    delay_inv = DomainMatrix.diag([Q.one.quo_monom(e) for e in diag], Q)
+    w1_star = delay_mat * w1_mat.convert_to(Q) * delay_inv
 
-    # print("Step 3: Col reduced form")
-    wt, r3i = column_reduced_form(w2, p_gen)
+    # 3) elimination of the predictions
+    w2_mat, r2_inv = eliminate_predictions_ur_post(w1_star)
+    dom = w2_mat.domain
 
-    # print("Result: Transform for y:")
-    ri_mat = r1i @ del_mat.inv() @ r2i @ r3i
-    r_mat = r3i.inv() @ r2i.inv() @ del_mat @ r1i.inv()
+    # 4) restoring column reducedness over K[d]
+    w2_poly, _ = lower_to_polynomial_matrix(w2_mat, x)
+    w_bar, r3_inv, _, (r3_num, r3_den) = column_reduce(w2_poly, with_inverse=True)
 
-    # check consistency
-    # print("Error:")
-    err = del_mat @ w_mat - wt @ r_mat
-    err = err.applyfunc(sp.simplify)
+    # combine the transformations over the common ring
+    w_bar, r1_inv, r3_inv = (m.convert_to(dom) for m in (w_bar, r1_inv, r3_inv))
+    delay, delay_inv = delay_mat.convert_to(dom), delay_inv.convert_to(dom)
+    r_inv = r1_inv * delay_inv * r2_inv * r3_inv
+    if not forward:
+        return w_bar, None, r_inv
 
-    return wt, r_mat, ri_mat
+    # R = R_3 R_2 Delta* R_1 with R_3 = V / den, divided by den at the end
+    r_num = (r3_num.convert_to(dom) * _unit_triangular_inverse(r2_inv)
+             * delay * _unimodular_inverse(r1_inv))
+    r3_den = dom.convert_from(w2_poly.domain.ring.ground_new(r3_den), w2_poly.domain)
+    r_mat = r_num * r3_den ** -1
+    return w_bar, r_mat, r_inv
