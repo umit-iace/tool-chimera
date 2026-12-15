@@ -520,43 +520,46 @@ def get_shift_reduction_transform(mat, pivots: list = None):
 
 def _row_echelon_transform(mat: DomainMatrix) -> DomainMatrix:
     """
-    Transformation T (row permutations and eliminations below the pivots,
-    i.e. unit lower triangular times a permutation) such that T * mat is in
-    row echelon form. Columns without a pivot are skipped, which is why
-    ``DomainMatrix.lu`` (pivot of column k always in row k) cannot be used for
-    matrices with linearly dependent columns. The pivot rule is the same as
-    for ``lu``: the current row if its entry is nonzero, otherwise the first
-    nonzero one below. Hence, for a matrix with full column rank, T equals
-    L^-1 P of its LU decomposition.
+    Unit lower triangular transformation T such that the rows of T * mat
+    form a row echelon form up to a permutation of the rows.
+
+    The columns are processed from left to right. The pivot of a column is
+    the topmost row that is not yet a pivot row and has a nonzero entry; this
+    entry is eliminated in all remaining non-pivot rows below it. As all
+    non-pivot rows above the pivot already vanish in this column, no row
+    swaps are required and every row only receives multiples of rows above
+    it, i.e. T is unit lower triangular. (In contrast to ``DomainMatrix.lu``,
+    which uses row swaps and requires the pivot of column k to lie in row k.)
+    If no swaps are necessary, T equals L^-1 of the LU decomposition.
     """
     F = mat.domain
     n, m = mat.shape
     a = [list(r) for r in mat.to_ddm()]
     t = [[F.one if i == j else F.zero for j in range(n)] for i in range(n)]
-    row = 0
+    is_pivot = [False] * n
     for col in range(m):
-        if row == n:
-            break
-        piv = next((r for r in range(row, n) if a[r][col]), None)
+        piv = next((r for r in range(n) if not is_pivot[r] and a[r][col]), None)
         if piv is None:
             continue
-        if piv != row:
-            a[row], a[piv] = a[piv], a[row]
-            t[row], t[piv] = t[piv], t[row]
-        for r in range(row + 1, n):
-            if a[r][col]:
-                f = F.quo(a[r][col], a[row][col])
-                a[r] = [x - f * y for x, y in zip(a[r], a[row])]
-                t[r] = [x - f * y for x, y in zip(t[r], t[row])]
-        row += 1
+        is_pivot[piv] = True
+        for r in range(piv + 1, n):
+            if not is_pivot[r] and a[r][col]:
+                f = F.quo(a[r][col], a[piv][col])
+                a[r] = [x - f * y for x, y in zip(a[r], a[piv])]
+                t[r] = [x - f * y for x, y in zip(t[r], t[piv])]
+        if all(is_pivot):
+            break
     return DomainMatrix(t, (n, n), F)
 
 
 def delay_echelon_transform(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
     """
-    Constant row transformation that brings the delays of the rows into a
-    staircase form: one row contains all delays, the next one no longer the
-    largest, ..., the last one only the smallest delay.
+    Constant, unit lower triangular row transformation that brings the
+    delays of the rows into a staircase form (up to a permutation of the
+    rows): one row contains all delays, another one no longer the largest,
+    ..., one only the smallest delay. Being lower triangular, it only adds
+    multiples of rows to the rows below them, which preserves the leading
+    predictions of the rows (sorted ascendingly in G).
 
     For G = P(rho) D(d) - Q_1 Delta(delta) H(d) this corresponds to the LU
     decomposition of Q_1 (columns ordered by decreasing delay), but only uses
@@ -566,8 +569,9 @@ def delay_echelon_transform(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatr
     the order of decreasing delays and brought into row echelon form (see
     :func:`_row_echelon_transform`). As column scalings and multiples of
     already present columns do not alter the eliminations, the result equals
-    the transformation obtained from Q_1. Delays are the negative shift
-    exponents; for matrices without delays, T is the identity.
+    the transformation obtained from Q_1 whenever its LU decomposition needs
+    no row swaps. Delays are the negative shift exponents; for matrices
+    without delays, T is the identity.
 
     Returns:
         Tuple (T * mat, T).

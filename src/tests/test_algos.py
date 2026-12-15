@@ -8,6 +8,7 @@ from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
 from chimera.algos import (
+    delay_echelon_transform,
     make_entire_vec,
     qpld, qpldv,
     get_shift_reduction_transform,
@@ -159,6 +160,52 @@ def test_get_shift_reduction_transform():
     )
     mq = qp_ring.from_matrix(m)
     mr, l_mat = get_shift_reduction_transform(mq)
+
+
+def test_delay_echelon_transform():
+    """
+    The transformation is unit lower triangular (preserving the leading
+    predictions of the rows) and yields a staircase form of the delays (up to
+    a permutation of the rows), even if an LU decomposition of Q1 would
+    require row swaps.
+    """
+    d_mat = Matrix([[4 * s - 1, s + 1, -5], [-1, -s - 4, -3], [3, 2 - 4 * s, -1]])
+    q0_mat = Matrix([[-7, -9, 8], [3, 6, -8], [-6, 0, 4]])
+    q1_mat = Matrix([[-9, -5, 0], [-10, 2, 9], [8, 6, -3]])
+    tau_m = [sqrt(3), sqrt(5), 3]
+    tau_p = [-sqrt(3), -sqrt(5), -3]
+    assert q1_mat.to_DM().to_field()[:, ::-1].lu()[2], "LU should need a row swap"
+
+    pred_mat = sp.Matrix.diag([sigma ** tau for tau in tau_m])
+    delay_mat = sp.Matrix.diag([sigma ** tau for tau in tau_p])
+    g_mat = pred_mat @ d_mat - q1_mat @ delay_mat @ q0_mat @ d_mat
+    m = QuasiPolynomialRing(sp.QQ.poly_ring(s), sigma).from_matrix(g_mat)
+
+    mt, t_mat = delay_echelon_transform(m)
+    assert (t_mat * m - mt).is_zero_matrix
+
+    # unit lower triangular
+    t = t_mat.to_Matrix()
+    n = t.shape[0]
+    assert all(t[i, j] == (1 if i == j else 0) for i in range(n) for j in range(i, n))
+
+    lat = m.domain.lattice
+
+    def delays(mat, i):
+        return {k for x in mat.to_ddm()[i] if x for k in x._numer
+                if lat.compare(k, lat.zero) < 0}
+
+    def lead(mat, i):
+        return lat.max_key([x._lead_key() for x in mat.to_ddm()[i] if x])
+
+    # staircase: the rows contain 3, 2 and 1 delays, the smallest delays first
+    counts = sorted(len(delays(mt, i)) for i in range(n))
+    assert counts == [1, 2, 3]
+    nested = sorted((delays(mt, i) for i in range(n)), key=len)
+    assert all(a <= b for a, b in zip(nested, nested[1:]))
+
+    # leading predictions of the rows are preserved
+    assert [lead(mt, i) for i in range(n)] == [lead(m, i) for i in range(n)]
 
 
 def _generate_test_case(n, nm, np):
@@ -529,6 +576,19 @@ def _cases_3x3():
             [-sqrt(5), -sqrt(7), -sqrt(11)],
         )
         cs.append(_case(case, "3x3-8"))
+        # Q1 with a zero on top of the column of the largest delay: an LU
+        # decomposition of Q1 would require a row swap (see
+        # test_delay_echelon_transform)
+        case = (
+            Matrix([[4 * s - 1, s + 1, -5], [-1, -s - 4, -3], [3, 2 - 4 * s, -1]]),
+            Matrix([[0, 0, 0], [0, 0, 0]]),
+            Matrix([[0, 0], [0, 0], [0, 0]]),
+            Matrix([[-7, -9, 8], [3, 6, -8], [-6, 0, 4]]),
+            Matrix([[-9, -5, 0], [-10, 2, 9], [8, 6, -3]]),
+            [sqrt(3), sqrt(5), 3],
+            [-sqrt(3), -sqrt(5), -3],
+        )
+        cs.append(_case(case, "3x3-9"))
 
     for k in range(10):
         cs.append(_case(partial(_generate_test_case, 8, 3, 3), f"3x3-random-{len(cs) + 1}"))
