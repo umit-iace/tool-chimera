@@ -15,6 +15,8 @@ from .qpoly import QuasiPolynomialElement, ShiftLattice, convert_poly, hermite_i
 __all__ = [
     "qpldv",
     "augment_boundary_matrix",
+    "complete_reflection",
+    "augmented_input_parametrisation",
     "eliminate_delays",
     "reduce_matrix_shifts",
 ]
@@ -782,6 +784,103 @@ def augment_boundary_matrix(
         list(DomainMatrix.eye(n - n_pos, Q).to_dense().diagonal())
         + list(delay_mat.to_dense().diagonal()), Q)
     return w_mat, s_mat, delay_star
+
+
+def _kernel_basis(mat: DomainMatrix) -> DomainMatrix:
+    """
+    Basis of the (right) kernel of a constant matrix as the rows of a matrix
+    in reduced row echelon form (zero rows if the kernel is trivial).
+    """
+    K = mat.domain
+    n = mat.shape[1]
+    if mat.rank() == n:
+        return DomainMatrix.zeros((0, n), K)
+    return mat.to_field().nullspace().rref()[0].convert_to(K)
+
+
+def complete_reflection(q1_mat: DomainMatrix, n_perp: int) -> DomainMatrix:
+    """
+    Complete the reflection matrix Q1 (n- x n+) to a regular matrix
+    Q1* = [Q1~, Q1 + Q1^] (n- x n-) with n_perp = n- - n+ additional columns.
+
+    With the bases C of ker Q1^T (columns, a complement of im Q1) and K of
+    ker Q1 (rows), both in reduced row echelon form, the first n_perp columns
+    of C form Q1~, which reflects the directions dropped by Q0, while the
+    remaining ones yield Q1^ = C_2 K, which reflects the parts of the plus
+    system dropped by Q1. As im Q1 and the columns of C are complementary and
+    K spans ker Q1, Q1* is regular.
+
+    Args:
+        q1_mat: Reflection matrix Q1 at z = 1 (n- x n+).
+        n_perp: Number n- - n+ of directions dropped by Q0.
+
+    Returns:
+        Q1* over the domain of Q1.
+    """
+    n, n_pos = q1_mat.shape
+    if n_perp != n - n_pos:
+        raise ValueError("n_perp must equal n- - n+")
+    K = q1_mat.domain
+    c_mat = _kernel_basis(q1_mat.transpose()).transpose()      # n- x (n- - r)
+    k_mat = _kernel_basis(q1_mat)                               # (n+ - r) x n+
+    if n_pos:
+        q1_hat = DomainMatrix.zeros((n, n_pos), K)
+        if k_mat.shape[0]:
+            c2 = c_mat.extract(list(range(n)), list(range(n_perp, c_mat.shape[1])))
+            q1_hat = c2 * k_mat
+        right = q1_mat + q1_hat
+    if n_perp:
+        q1_tilde = c_mat.extract(list(range(n)), list(range(n_perp)))
+        return q1_tilde.hstack(right) if n_pos else q1_tilde
+    return right
+
+
+def augmented_input_parametrisation(
+    pred_mat: DomainMatrix,
+    d_mat: DomainMatrix,
+    h_mat: DomainMatrix,
+    q0_mat: DomainMatrix,
+    q1_mat: DomainMatrix,
+    delay_mat: DomainMatrix,
+) -> tuple[DomainMatrix, DomainMatrix]:
+    """
+    Input parametrisation in which no parts of the system are dropped.
+
+    The original parametrisation u = G y with G = Pi D - Q1 Delta H loses the
+    directions of x-(0) in ker Q0 (dropped at z = 0) and the parts of the plus
+    system in ker Q1 (dropped at z = 1). Both are reflected back by the
+    fictitious input
+
+        u_bar = u - (Q1* - [0 Q1]) x*,  x* = [Q0^perp x-(0); x+(1)],
+
+    with the regular completion Q1* of Q1 (see :func:`complete_reflection`).
+    With the augmented matrices W and Delta* (see
+    :func:`augment_boundary_matrix`), this yields
+
+        u_bar = G_a y,   G_a = Pi D - Q1* Delta* W,
+
+    whose determinant spans the full shift interval
+    sum(tau-) + sum(tau+). The original input is recovered by the static
+    feedback u = u_bar + (Q1* - [0 Q1]) x* of boundary values.
+
+    Args:
+        pred_mat: Prediction matrix Pi (n- x n-) over a quasipolynomial ring.
+        d_mat: Input parametrisation D(d) of the ODE (n- x n-) over K[d].
+        h_mat: Boundary matrix H(d) = Q0 D + C N (n+ x n-) over K[d].
+        q0_mat: Boundary coupling Q0 (n+ x n-) of full row rank over K.
+        q1_mat: Reflection matrix Q1 (n- x n+) over K.
+        delay_mat: Delay matrix Delta (n+ x n+) over a quasipolynomial ring.
+
+    Returns:
+        Tuple (G_a, Q1*).
+    """
+    n, n_pos = d_mat.shape[0], q0_mat.shape[0]
+    Q = pred_mat.domain.unify(delay_mat.domain).unify(d_mat.domain)
+    w_mat, _, delay_star = augment_boundary_matrix(d_mat, h_mat, q0_mat, delay_mat.convert_to(Q))
+    q1_star = complete_reflection(q1_mat, n - n_pos)
+    g_a = (pred_mat.convert_to(Q) * d_mat.convert_to(Q)
+           - q1_star.convert_to(Q) * delay_star.convert_to(Q) * w_mat.convert_to(Q))
+    return g_a, q1_star
 
 
 def _unimodular_inverse(mat: DomainMatrix) -> DomainMatrix:

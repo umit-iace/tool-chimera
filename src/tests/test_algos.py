@@ -9,6 +9,7 @@ from sympy.polys.matrices import DomainMatrix
 
 from chimera.algos import (
     augment_boundary_matrix,
+    augmented_input_parametrisation,
     delay_echelon_transform,
     eliminate_delays,
     make_entire_vec,
@@ -872,3 +873,152 @@ def _cases_delay_elimination():
 @pytest.mark.parametrize("case", _cases_delay_elimination())
 def test_eliminate_delays(case):
     _run_delay_elimination_test(case() if callable(case) else case)
+
+
+def _augmented_parametrisation(case):
+    """ Original and augmented input parametrisation of a test case. """
+    d_mat, n_mat, c_mat, q0_mat, q1_mat, tau_m, tau_p = case
+    pred_mat = sp.diag(*[sigma ** t for t in tau_m])
+    delay_mat = sp.diag(*[sigma ** t for t in tau_p])
+    h_mat = (q0_mat @ d_mat + c_mat @ n_mat).expand()
+    g_mat = (pred_mat @ d_mat - q1_mat @ delay_mat @ h_mat).expand()
+
+    P = sp.QQ[s]
+    Q = QuasiPolynomialRing(P, sigma).with_shifts(list(tau_m) + list(tau_p))
+    g_a, q1_star = augmented_input_parametrisation(
+        pred_mat.to_DM(Q), d_mat.to_DM(P), h_mat.to_DM(P),
+        q0_mat.to_DM(sp.QQ), q1_mat.to_DM(sp.QQ), delay_mat.to_DM(Q))
+    return g_mat, g_a, q1_star, pred_mat, delay_mat, h_mat
+
+
+def _run_augmented_input_test(case):
+    """
+    Reduce the augmented input parametrisation G_a, in which no parts of the
+    system are dropped, and check that the input transformation only contains
+    predictions while the homogenised matrix has the full shift dimension
+    sum(tau-) + sum(tau+).
+    """
+    d_mat, n_mat, c_mat, q0_mat, q1_mat, tau_m, tau_p = case
+    n, n_pos = d_mat.shape[0], q0_mat.shape[0]
+    g_mat, g_a, q1_star, pred_mat, delay_mat, h_mat = _augmented_parametrisation(case)
+
+    # Q1* is regular and u_bar = u - (Q1* - [0 Q1]) x* with
+    # x* = [Q0^perp x-(0); x+(1)] = [Q0^perp D; Delta H] y
+    q1_star = q1_star.to_Matrix()
+    assert q1_star.det() != 0
+    if n > n_pos:
+        q0_anh = sp.Matrix.hstack(*q0_mat.nullspace()).T.rref()[0]
+    else:
+        q0_anh = sp.zeros(0, n)
+    x_star = sp.Matrix.vstack(q0_anh @ d_mat, delay_mat @ h_mat)
+    feedback = q1_star - sp.Matrix.hstack(sp.zeros(n, n - n_pos), q1_mat)
+    err = (g_mat - g_a.to_Matrix() - feedback @ x_star).expand()
+    assert err.applyfunc(sp.powsimp).is_zero_matrix
+
+    # reduction: no input delays, homogenised with the full dimension
+    red, l_mat = reduce_matrix_shifts(g_a)
+    assert (l_mat * g_a.convert_to(l_mat.domain) - red).is_zero_matrix
+    L, zero = l_mat.domain.lattice, l_mat.domain.zero_key
+    assert all(L.compare(e._trail_key(), zero) >= 0 for e in l_mat.to_dense().flat() if e)
+
+    lcm_ds = get_lccm(get_lccm(red, s), sigma)
+    lcm_sd = get_lccm(get_lccm(red, sigma), s)
+    assert lcm_ds == lcm_sd
+    assert lcm_ds.rank() == n
+
+    (_, l_cd), (_, t_cd) = get_matrix_terms(red, sigma)
+    cds = l_cd - t_cd
+    cdeg = [max(cds[r, c] for r in range(n)) for c in range(n)]
+    full = sp.Add(*tau_m) - sp.Add(*tau_p)
+    assert sp.simplify(sp.Add(*cdeg) - full) == 0
+
+
+def _rank_deficient_q1(case):
+    """ Variant of a case whose Q1 drops parts of the plus system. """
+    d_mat, n_mat, c_mat, q0_mat, q1_mat, tau_m, tau_p = case
+    q1_mat = q1_mat.copy()
+    q1_mat[:, -1] = q1_mat[:, :-1] @ sp.ones(q1_mat.shape[1] - 1, 1)
+    assert q1_mat.rank() < q1_mat.shape[1]
+    return d_mat, n_mat, c_mat, q0_mat, q1_mat, tau_m, tau_p
+
+
+# Augmented input parametrisation cases taking more than about 10 s (the
+# same ones as for the reduction of the original parametrisation)
+AUGMENTED_SLOW_CASES = {"2x2-5", "3x2-2", "4x4-1"}
+# cases with a rank deficient Q1 (derived from the ones with n+ >= 2)
+RANK_DEFICIENT_Q1_CASES = ("2x2-1", "3x2-3", "3x3-6")
+
+
+def _cases_augmented_input():
+    """ All reduction cases (own slow marks) and rank deficient variants. """
+    cs = []
+    for p in _cases_2x2() + _cases_3x2() + _cases_3x3() + _cases_4x4():
+        slow = p.id in AUGMENTED_SLOW_CASES or "random" in p.id
+        marks = [pytest.mark.slow] if slow else []
+        cs.append(pytest.param(*p.values, id=p.id, marks=marks))
+        if p.id in RANK_DEFICIENT_Q1_CASES:
+            cid = f"{p.id}-rkq1"
+            marks = [pytest.mark.slow] if cid in AUGMENTED_SLOW_CASES else []
+            cs.append(pytest.param(_rank_deficient_q1(p.values[0]), id=cid, marks=marks))
+    return cs
+
+
+@pytest.mark.parametrize("case", _cases_augmented_input())
+def test_augmented_input_parametrisation(case):
+    _run_augmented_input_test(case() if callable(case) else case)
+
+
+def _run_hcf_operators_test(case):
+    """
+    Compute the HCF operators from the reduced augmented parametrisation and
+    check the decomposition L G diag(sigma^-c) = Ghat M + A + A* diag(d^kappa).
+    """
+    n = case[0].shape[0]
+    _, g_a, *_ = _augmented_parametrisation(case)
+    red, l_mat = reduce_matrix_shifts(g_a)
+    h = hcf_operators(red, l_mat)
+    dom = h.distributed.domain
+    L, zero = dom.lattice, dom.zero_key
+
+    # shifted = L G diag(sigma^-c_j), every column starts at the shift 0
+    sh = h.shifted.convert_to(dom).to_ddm()
+    rd = red.convert_to(dom).to_ddm()
+    for j in range(n):
+        mono = dom.dtype(dom, {dom.key(-h.col_shifts[j]): dom.domain.one})
+        assert all(sh[i][j] == rd[i][j] * mono for i in range(n))
+        assert L.min_key([sh[i][j]._trail_key() for i in range(n) if sh[i][j]]) == zero
+
+    # exact decomposition with a regular LCCM
+    assert (h.recompose() - h.shifted.convert_to(dom)).is_zero_matrix
+    assert h.lccm.rank() == n
+
+    # lumped part: polynomials of degree < kappa_j
+    lump = h.lumped.to_ddm()
+    for i in range(n):
+        for j in range(n):
+            assert not lump[i][j] or lump[i][j].degree() < h.kappa[j]
+
+    # distributed part: entire, proper, shifts in [0, tau_hat_j] and strictly
+    # proper at tau_hat_j
+    dist = h.distributed.to_ddm()
+    for i in range(n):
+        for j in range(n):
+            e = dist[i][j]
+            if not e:
+                continue
+            top = dom.key(h.tau_hat[j])
+            assert e.is_entire
+            assert L.compare(e._trail_key(), zero) >= 0
+            assert L.compare(e._lead_key(), top) <= 0
+            degs = {k: c.degree() - e._denom.degree() for k, c in e._numer.items()}
+            assert max(degs.values()) <= 0
+            assert degs.get(top, -1) < 0
+
+    # no input delays
+    assert all(L.compare(e._trail_key(), zero) >= 0
+               for e in h.input_trafo.convert_to(dom).to_dense().flat() if e)
+
+
+@pytest.mark.parametrize("case", _cases_augmented_input())
+def test_hcf_operators(case):
+    _run_hcf_operators_test(case() if callable(case) else case)

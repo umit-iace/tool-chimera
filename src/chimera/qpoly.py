@@ -676,7 +676,7 @@ class QuasiPolynomialElement(DomainElement, DefaultPrinting, CantSympify):
         P = R.domain
 
         if P.of_type(g):
-            return f.new(f.numer, f.denom * g)
+            return f.new(dict(f._numer), f._denom * g)
         if not R.is_element(g):
             g = R.convert(g)
 
