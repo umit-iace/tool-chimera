@@ -647,17 +647,17 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
     No preliminary transformations are required, all row operations are
     collected in L:
 
-    0. the delays of the rows are brought into a staircase form by the
+    1. the delays of the rows are brought into a staircase form by the
        constant transformation T (:func:`delay_echelon_transform`),
-    1. the smallest shifts of the rows are aligned by D
+    2. the smallest shifts of the rows are aligned by D
        (:func:`align_row_offsets`),
-    2. the rows are sorted by their shift intervals via the permutation P
+    3. the rows are sorted by their shift intervals via the permutation P
        (:func:`shift_interval_order`),
-    3. the pivots are selected (:func:`select_pivots`) and the rows are
-       reduced from top to bottom by L_r (:func:`get_shift_reduction_transform`),
-    4. the original row order is restored by P^T.
+    4. the pivots are selected (:func:`select_pivots`) and the rows are
+       reduced from top to bottom by L_r (:func:`get_shift_reduction_transform`).
 
-    Hence, L = P^T L_r P D T. In particular, no column permutations (i.e. no
+    Hence, L = L_r P D T. The original row order is not restored, as the rows
+    are transformed anyway. In particular, no column permutations (i.e. no
     transformations of the flat output) are applied.
 
     Returns:
@@ -666,27 +666,26 @@ def reduce_matrix_shifts(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]
     n = mat.shape[0]
     ring = mat.domain
 
-    # 0) staircase form of the delays
+    # 1) staircase form of the delays
     mat_t, t_mat = delay_echelon_transform(mat)
 
-    # 1) align the smallest shifts of the rows
+    # 2) align the smallest shifts of the rows
     mat_a, d_mat = align_row_offsets(mat_t)
 
-    # 2) sort the rows by their shift intervals
+    # 3) sort the rows by their shift intervals
     order = shift_interval_order(mat_a)
     p_mat = DomainMatrix.eye(n, ring).extract(order, list(range(n)))   # row k = e_order[k]
     mat_p = p_mat * mat_a
 
-    # 3) select the pivots and reduce
+    # 4) select the pivots and reduce
     pivots = select_pivots(mat_p)
     logger.debug(f"Row order: {order}, pivots (column, row) of the sorted matrix: {pivots}")
     red_p, l_r = get_shift_reduction_transform(mat_p, pivots)
 
-    # 4) restore the original row order
+    # follow a possible extension of the coefficient ring by the reduction
     if l_r.domain != ring:
         p_mat, d_mat, t_mat = (x.convert_to(l_r.domain) for x in (p_mat, d_mat, t_mat))
-    p_inv = p_mat.transpose()
-    return p_inv * red_p, p_inv * l_r * p_mat * d_mat * t_mat
+    return red_p, l_r * p_mat * d_mat * t_mat
 
 
 def eliminate_predictions_ur_post(mat: DomainMatrix) -> tuple[DomainMatrix, DomainMatrix]:
