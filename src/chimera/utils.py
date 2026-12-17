@@ -20,6 +20,8 @@ from sympy.utilities.iterables import ordered_partitions
 from .qpoly import ExpModCoefficient, QuasiPolynomialElement, QuasiPolynomialRing
 
 __all__ = [
+    "stieltjes_terms",
+    "stieltjes_expressions",
     "check_singularities",
     "get_lccm",
     "get_matrix_terms",
@@ -1091,3 +1093,149 @@ def is_generically_regular(mat: DomainMatrix, trials: int = 3, seed: int = 0) ->
         if det:
             return True
     return False
+
+
+def stieltjes_terms(e: QuasiPolynomialElement, theta: sp.Symbol, n_digits: int = None):
+    """
+    Time domain form of an entire quasipolynomial operator e(sigma, d).
+
+    Writing e = sum_tau n_tau(d) sigma^tau / b(d) and dividing
+    n_tau = q_tau b + r_tau, the operator applied to a function f reads
+
+        (e f)(t) = sum_tau sum_k c_{tau,k} f^(k)(t + tau)
+                   + int h(theta) f(t + theta) dtheta,
+
+    where the polynomial parts q_tau(d) = sum_k c_{tau,k} d^k yield lumped
+    evaluations and the strictly proper parts the kernel
+
+        h(theta) = sum_tau g_tau(tau - theta) H(tau - theta),
+        g_tau = L^-1{r_tau / b},
+
+    which is computed from the residues of r_tau(s) e^(s t) / b(s) at the roots
+    of b. As e is entire, h vanishes outside [min tau, max tau] and is given
+    piecewise between consecutive shifts.
+
+    Args:
+        e: Entire element of a quasipolynomial ring.
+        theta: Symbol for the integration variable.
+        n_digits: If given, the results (coefficients and kernels, including
+            the opaque atoms) are evaluated numerically with this number of
+            digits. The computation itself is carried out exactly.
+
+    Returns:
+        Tuple (lumped, pieces) with the lumped terms as list of
+        (coefficient, derivative order, shift) and the kernel as list of
+        (lower bound, upper bound, expression in theta).
+    """
+    if not e:
+        return [], []
+    R = e.ring
+    L = R.lattice
+    s = sp.Dummy("s")
+    t = sp.Dummy("t", real=True)
+    d_sym = R.domain.symbols[0]
+
+    def to_expr(p):
+        return p.as_expr().subs(d_sym, s)
+
+    def num(expr):
+        """ numerical evaluation of the results (after the exact computation) """
+        return expr.evalf(n_digits) if n_digits else expr
+
+    b = sp.Poly(to_expr(e._denom), s)
+    terms = sorted(((L.value(k), c) for k, c in e._numer.items()),
+                   key=lambda kc: float(kc[0]))
+
+    # roots of the denominator (exact if possible, numerically otherwise)
+    roots = sp.roots(b) if b.degree() > 0 else {}
+    if b.degree() > 0 and sum(roots.values()) < b.degree():
+        roots = {}
+        for r in b.nroots():
+            roots[r] = roots.get(r, 0) + 1
+
+    def is_zero(x):
+        """
+        Zero test by a numerical evaluation with high precision, independent of
+        n_digits, as coefficients that only vanish due to the relations
+        between the opaque atoms are not recognised symbolically.
+        """
+        return x == 0 or abs(complex(sp.N(x, 30))) < 1e-20
+
+    lumped = []
+    kernels = []
+    for tau, c in terms:
+        q, r = sp.div(sp.Poly(to_expr(c), s), b)
+        for (k,), coeff in q.terms():
+            if not is_zero(coeff):
+                lumped.append((num(coeff), k, tau))
+        if r.is_zero:
+            continue
+        # g_tau(t) = sum_{lam, j} c_{lam, j} t^j e^(lam t) from the residues
+        # of r(s) e^(s t) / b(s), c_{lam, j} = F^(m-1-j)(lam) / ((m-1-j)! j!)
+        # with F = (s - lam)^m r / b
+        coeffs = {}
+        for lam, mult in roots.items():
+            F = sp.cancel(r.as_expr() * (s - lam) ** mult / b.as_expr())
+            dF = F
+            for k in range(mult):
+                j = mult - 1 - k
+                coeffs[(lam, j)] = dF.subs(s, lam) / (sp.factorial(k) * sp.factorial(j))
+                dF = sp.diff(dF, s)
+        kernels.append((tau, coeffs))
+
+
+    pieces = []
+    shifts = sorted({tau for tau, _ in terms}, key=float)
+    for lo, hi in zip(shifts[:-1], shifts[1:]):
+        # on (lo, hi), all kernels with tau >= hi contribute g_tau(tau - theta),
+        # collected in the coefficients of theta^i e^(-lam theta)
+        acc = {}
+        for tau, coeffs in kernels:
+            if float(tau) < float(hi):
+                continue
+            for (lam, j), cj in coeffs.items():
+                for i in range(j + 1):
+                    key = (lam, i)
+                    term = cj * sp.exp(lam * tau) * sp.binomial(j, i) * tau ** (j - i) * (-1) ** i
+                    acc[key] = acc.get(key, 0) + term
+        h = sp.S.Zero
+        for (lam, i), cf in acc.items():
+            cf = sp.expand(cf)
+            if not is_zero(cf):
+                h += num(cf) * theta ** i * sp.exp(-lam * theta)
+        if h != 0:
+            pieces.append((lo, hi, h))
+    return lumped, pieces
+
+
+def stieltjes_expressions(mat: DomainMatrix, funcs: list, theta: sp.Symbol,
+                          n_digits: int = None) -> sp.Matrix:
+    """
+    Apply a matrix of entire quasipolynomial operators to functions.
+
+    The i-th element of the result is sum_j (mat_ij f_j)(t) in time domain
+    form (see :func:`stieltjes_terms`), where f_j is given by the callable
+    ``funcs[j](theta, k)`` returning the k-th derivative of the j-th function,
+    evaluated at the shift theta, e.g. ``lambda th, k: u_j(t + th).diff(t, k)``
+    or ``lambda th, k: eta_j(th, t)`` for a distributed state.
+
+    Args:
+        mat: Matrix over a quasipolynomial ring with entire elements.
+        funcs: Callables (theta, k) -> expression, one per column.
+        theta: Symbol for the integration variable.
+        n_digits: Number of digits for a numerical evaluation (optional).
+
+    Returns:
+        Column vector of expressions.
+    """
+    rows = []
+    for row in mat.to_ddm():
+        expr = sp.S.Zero
+        for e, f in zip(row, funcs):
+            lumped, pieces = stieltjes_terms(e, theta, n_digits)
+            for coeff, k, tau in lumped:
+                expr += coeff * f(tau, k)
+            for lo, hi, h in pieces:
+                expr += sp.Integral(h * f(theta, 0), (theta, lo, hi))
+        rows.append(expr)
+    return sp.Matrix(rows)

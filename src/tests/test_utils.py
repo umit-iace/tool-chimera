@@ -252,3 +252,29 @@ def test_is_col_reduced():
     s = sp.Symbol("s")
     m = sp.Matrix([[0, -1, 3], [0, -4, -2], [0, -1, 3]])
     assert is_col_reduced(m, s) == False
+
+
+def test_stieltjes_terms():
+    from chimera.utils import stieltjes_expressions, stieltjes_terms
+    from chimera.qpoly import QuasiPolynomialRing
+    d, sig = sp.symbols("d_t sigma", positive=True)
+    th, t = sp.symbols("theta t", real=True)
+    R = QuasiPolynomialRing(sp.QQ[d], sig).with_shifts([1, sp.Rational(1, 2)])
+
+    # (sigma - 1) / d: distributed evaluation on [0, 1] with kernel 1
+    lumped, pieces = stieltjes_terms(R.from_sympy((sig - 1) / d), th)
+    assert lumped == []
+    assert [(lo, hi, sp.simplify(h)) for lo, hi, h in pieces] == [(0, 1, 1)]
+
+    # d sigma^(1/2) + (sigma - 1) / d: additionally the lumped derivative
+    # f'(t + 1/2)
+    e = R.from_sympy(d * sig ** sp.Rational(1, 2) + (sig - 1) / d)
+    lumped, pieces = stieltjes_terms(e, th)
+    assert lumped == [(1, 1, sp.Rational(1, 2))]
+    assert len(pieces) == 2 and all(sp.simplify(h - 1) == 0 for _, _, h in pieces)
+
+    # applied to a function
+    f = sp.Function("f")
+    expr = stieltjes_expressions(
+        sp.Matrix([[(sig - 1) / d]]).to_DM(R), [lambda x, k: f(t + x).diff(t, k)], th)[0]
+    assert expr == sp.Integral(f(t + th), (th, 0, 1))
