@@ -2143,16 +2143,6 @@ class ExpMod:
     combined by the Chinese remainder theorem. Everything depending on d only
     (splitting, coefficients, CRT idempotents) is computed once, the results
     are cached per delay.
-
-    With a lattice, the reduction for an exponent tau = n*b_i, i.e. a
-    multiple of a single basis vector b_i, is the power
-    exp(sign(n)*b_i*s)^|n| mod e of the reduction for +-b_i. Thus, all
-    multiples of a basis vector share the same generators and their relations
-    are preserved (except for exp(b_i*s) * exp(-b_i*s) = 1, as for the
-    generators of the root form). Exponents combining several basis vectors
-    get atoms of their own, as the products of the reductions for the
-    individual basis vectors render the coefficients polynomials of high degree
-    in many atoms.
     """
 
     def __init__(self, d: PolyElement, lattice: "ShiftLattice" = None):
@@ -2163,7 +2153,6 @@ class ExpMod:
         self.d = d.monic()
         self._cache = {}
         self._atom_cache = {}
-        self._lattice_cache = {}
         self._root_rings = {}
         self._blocks = self._init_root_blocks() if lattice is not None else None
         if self._blocks is None:
@@ -2311,7 +2300,7 @@ class ExpMod:
                 _, lam, m = info
                 r = self._root_reduction(key, tau, lam, m)
             else:
-                r = self._opaque_reduction(key, tau, info[1])
+                r = self._opaque_atoms(tau, info[1])
             pieces.append((r, c))
 
         Pf = self.ring
@@ -2336,11 +2325,11 @@ class ExpMod:
             elif self._blocks is not None:
                 r = self._compute_root_form(key, tau)
             else:
-                r = self._compute(tau, key)
+                r = self._compute(tau)
             self._cache[key] = r
         return r
 
-    def _compute(self, tau, key=None) -> PolyElement:
+    def _compute(self, tau) -> PolyElement:
         """
         Compute r_tau = exp(tau*s) mod d.
 
@@ -2357,7 +2346,7 @@ class ExpMod:
 
         taylor_c = [tau**k / sp.factorial(k) for k in range(self.a)]
         if self.e.degree() > 0:
-            r_e = self._opaque_reduction(key, tau)
+            r_e = self._opaque_atoms(tau)
             P1 = r_e.ring
         else:
             r_e = None
@@ -2406,44 +2395,6 @@ class ExpMod:
             for k, c in enumerate(atoms):
                 r += K1.from_sympy(c) * s**k
             r = self._atom_cache[(tau, coeffs)] = r
-        return r
-
-    def _opaque_reduction(self, key, tau, coeffs=None) -> PolyElement:
-        """
-        exp(tau*s) mod e for the monic polynomial e with the coefficients
-        ``coeffs`` (highest first, default: the factor e of d).
-
-        One opaque atom per coefficient is introduced for tau, unless tau is
-        a multiple n*b_i of a single lattice basis vector b_i: then, the
-        result is the power exp(sign(n)*b_i*s)^|n| mod e of the reduction for
-        +-b_i (see :class:`ExpMod`).
-        """
-        if self.lattice is None or key is None or sum(1 for n in key if n) != 1:
-            return self._opaque_atoms(tau, coeffs)
-        coeffs = self.e_coeffs if coeffs is None else tuple(coeffs)
-        r = self._lattice_cache.get((key, coeffs))
-        if r is not None:
-            return r
-
-        factors = [
-            (self._opaque_atoms((1 if n > 0 else -1) * b, coeffs), abs(n))
-            for b, n in zip(self.lattice.basis, key) if n
-        ]
-        Pf = self.ring
-        for g, _ in factors:
-            Pf = Pf.to_domain().unify(g.ring.to_domain()).ring
-        Kf, s = Pf.domain, Pf.gens[0]
-        deg = len(coeffs) - 1
-        e = Pf.zero
-        for k, c in enumerate(coeffs):
-            e += Kf.from_sympy(sympify(c)) * s**(deg - k)
-
-        r = Pf.one
-        for g, n in factors:
-            g = convert_poly(g, Pf)
-            for _ in range(n):
-                r = (r * g).rem(e)
-        self._lattice_cache[(key, coeffs)] = r
         return r
 
 
