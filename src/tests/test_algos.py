@@ -8,6 +8,7 @@ from sympy.core.random import sample
 from sympy.polys.matrices import DomainMatrix
 
 from chimera.algos import (
+    hcf_operators,
     augment_boundary_matrix,
     augmented_input_parametrisation,
     delay_echelon_transform,
@@ -1019,6 +1020,21 @@ def _run_hcf_operators_test(case):
                for e in h.input_trafo.convert_to(dom).to_dense().flat() if e)
 
 
-@pytest.mark.parametrize("case", _cases_augmented_input())
+# HCF operator cases taking more than about 10 s, mainly due to the numerical
+# check whether the distributed parts are entire (many generators)
+HCF_SLOW_CASES = AUGMENTED_SLOW_CASES | {"3x2-1", "3x3-3"}
+
+
+def _cases_hcf_operators():
+    """ Cases of the augmented parametrisation with own slow marks. """
+    cs = []
+    for p in _cases_augmented_input():
+        slow = p.id in HCF_SLOW_CASES or "random" in p.id
+        cs.append(pytest.param(*p.values, id=p.id,
+                               marks=[pytest.mark.slow] if slow else []))
+    return cs
+
+
+@pytest.mark.parametrize("case", _cases_hcf_operators())
 def test_hcf_operators(case):
     _run_hcf_operators_test(case() if callable(case) else case)

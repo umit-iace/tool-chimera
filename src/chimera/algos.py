@@ -3,6 +3,7 @@ Custom algorithms for the project
 """
 
 import logging
+from dataclasses import dataclass
 from functools import reduce
 from typing import Any
 
@@ -19,6 +20,8 @@ __all__ = [
     "augmented_input_parametrisation",
     "eliminate_delays",
     "reduce_matrix_shifts",
+    "HcfOperators",
+    "hcf_operators",
 ]
 
 logger = logging.getLogger(__name__)
@@ -994,3 +997,224 @@ def eliminate_delays(
     r3_den = dom.convert_from(w2_poly.domain.ring.ground_new(r3_den), w2_poly.domain)
     r_mat = r_num * r3_den ** -1
     return w_bar, r_mat, r_inv
+
+
+@dataclass
+class HcfOperators:
+    """
+    Operators of the HCF obtained from a homogenised input parametrisation.
+
+    With the shifted flat output y_bar_j(t) = y_j(t + c_j), the input relation
+    L u = G y reads
+
+        L u = (Ghat M + A + A* diag(d^kappa)) y_bar,
+        M = diag(sigma^tau_hat_j d^kappa_j),
+
+    where Ghat is the (constant, regular) leading coefficient matrix, A the
+    lumped part acting on the lumped HCF state (deg_d A_ij < kappa_j) and A*
+    the distributed part acting on the distributed HCF state
+    psi_j(tau) = y_bar_j^(kappa_j)(t + tau), tau in [0, tau_hat_j] (entire,
+    proper, shifts in [0, tau_hat_j]).
+
+    Attributes:
+        col_shifts: Shifts c_j (the smallest shifts of the columns, i.e. delays
+            for c_j < 0) of the flat output components.
+        kappa: Column degrees w.r.t. d (lengths of the integrator chains).
+        tau_hat: Column degrees w.r.t. the shifts (lengths of the transports).
+        lccm: Ghat over the ground domain.
+        lumped: A over the coefficient ring K[d].
+        distributed: A* over the quasipolynomial ring.
+        shifted: G diag(sigma^-c_j), i.e. the matrix acting on y_bar.
+        input_trafo: The input transformation L.
+    """
+    col_shifts: list
+    kappa: list
+    tau_hat: list
+    lccm: DomainMatrix
+    lumped: DomainMatrix
+    distributed: DomainMatrix
+    shifted: DomainMatrix
+    input_trafo: DomainMatrix
+
+    def recompose(self) -> DomainMatrix:
+        """ Ghat M + A + A* diag(d^kappa) over the ring of A*. """
+        dom = self.distributed.domain
+        P1 = dom.domain
+        L = dom.lattice
+        n = len(self.kappa)
+        x = P1.gens[0]
+        K = self.lccm.domain
+        ghat = self.lccm.to_ddm()
+        lumped = self.lumped.to_ddm()
+        dist = self.distributed.to_ddm()
+        rows = []
+        for i in range(n):
+            row = []
+            for j in range(n):
+                dk = x ** self.kappa[j]
+                e = dist[i][j] * dom.ground_new(dk) + dom.ground_new(lumped[i][j])
+                c = ghat[i][j]
+                if c:
+                    key = L.key(self.tau_hat[j])
+                    e = e + dom.dtype(dom, {key: P1.convert(c, K) * dk})
+                row.append(e)
+            rows.append(row)
+        return DomainMatrix(rows, (n, n), dom)
+
+
+def _taylor_split(e, kappa: int, lattice):
+    """
+    Split an entire quasipolynomial e = N / b into e = a + a* d^kappa with a
+    polynomial a of degree < kappa and an entire a*.
+
+    The polynomial a is the Taylor polynomial of e at d = 0, i.e. the Hermite
+    interpolant at the root 0 only. At d = 0, all exponentials evaluate
+    exactly, such that no relations between the generators of the coefficient
+    ring are required (in contrast to the interpolation at all roots of b).
+
+    Returns:
+        Tuple (a, a*), a as polynomial over the (possibly extended)
+        coefficient ring, a* as quasipolynomial over the correspondingly
+        extended ring.
+    """
+    R = e.ring
+    P = R.domain
+    PR = P.ring
+    x = PR.gens[0]
+    b = e._denom
+    # multiplicity m of the root 0 of b, b = d^m b0 with b0(0) != 0
+    m = min(mon[0] for mon in b.monoms())
+    b0 = b.exquo(x ** m) if m else b
+
+    # numerator mod d^(kappa + m), divisible by d^m as e is entire
+    h = hermite_interpolants([dict(e._numer)], x ** (kappa + m), lattice)[0]
+    P1 = h.ring
+    if m:
+        low = [c for mon, c in h.terms() if mon[0] < m]
+        if any(low):
+            raise ValueError(f"{e} is not entire at d = 0")
+        h = h.exquo(P1.gens[0] ** m)
+
+    # a = h * b0^-1 mod d^kappa, the inverse is computed over the field
+    K1 = P1.domain
+    Pf = P1.clone(domain=K1 if K1.is_Field else K1.get_field())
+    dk = Pf.gens[0] ** kappa
+    b0_inv, _, g = convert_poly(b0, Pf).gcdex(dk)
+    a_f = (convert_poly(h, Pf) * b0_inv.quo_ground(g.LC)).rem(dk)
+    a = convert_poly(a_f, P1)
+
+    # a* = (e - a) / d^kappa with the denominator b d^kappa
+    R1 = R.extend(P1.to_domain())
+    e1 = e.lift(R1)
+    b1 = convert_poly(b, P1)
+    numer = {k: convert_poly(v, P1) for k, v in e1._numer.items()}
+    zk = R1.zero_key
+    numer[zk] = numer.get(zk, P1.zero) - a * b1
+    a_star = R1.dtype(R1, {k: v for k, v in numer.items() if v},
+                      b1 * P1.gens[0] ** kappa)
+    return a, a_star
+
+
+def hcf_operators(red: DomainMatrix, l_mat: DomainMatrix) -> HcfOperators:
+    """
+    Compute the operators of the HCF from a homogenised input parametrisation.
+
+    The substitution of the HCF state into the explicit form, which classically
+    requires repeated integration by parts, corresponds to a column-wise
+    division by d^kappa_j: the remainder G_check = G - Ghat M is split into
+
+        G_check_ij = A_ij(d) + A*_ij(sigma, d) d^kappa_j,  deg A_ij < kappa_j,
+
+    where A_ij is the Taylor polynomial of G_check_ij at d = 0 (lumped part)
+    and the entire A*_ij acts on the distributed part of the HCF state. Before,
+    the columns are shifted such that each one starts at the shift 0, which
+    amounts to delaying the components of the flat output.
+
+    Args:
+        red: Homogenised matrix L G (see :func:`reduce_matrix_shifts`).
+        l_mat: The input transformation L.
+
+    Returns:
+        :class:`HcfOperators`.
+    """
+    n = red.shape[0]
+    R = red.domain
+    L = R.lattice
+    P = R.domain
+    K = P.domain
+    x = P.gens[0]
+    zk = R.zero_key
+    a = [list(row) for row in red.to_ddm()]
+
+    # 1) delay the flat output components such that every column starts at 0
+    col_keys = []
+    for j in range(n):
+        lo = L.min_key([a[i][j]._trail_key() for i in range(n) if a[i][j]])
+        col_keys.append(lo)
+        mono = R.dtype(R, {L.sub(zk, lo): P.one})
+        for i in range(n):
+            if a[i][j]:
+                a[i][j] = a[i][j] * mono
+    shifted = DomainMatrix(a, (n, n), R)
+
+    # 2) separation G = Ghat M + G_check
+    kappa = [max(_d_degree(a[i][j]) for i in range(n) if a[i][j]) for j in range(n)]
+    tau_hat = [L.max_key([a[i][j]._lead_key() for i in range(n) if a[i][j]])
+               for j in range(n)]
+    ghat = [[K.zero] * n for _ in range(n)]
+    gcheck = [[R.zero] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            e = a[i][j]
+            if not e:
+                continue
+            num = e._numer.get(tau_hat[j])
+            if num and num.degree() - e._denom.degree() == kappa[j]:
+                c = K.quo(num.LC, e._denom.LC)
+                ghat[i][j] = c
+                e = e - R.dtype(R, {tau_hat[j]: P.convert(c, K) * x ** kappa[j]})
+            gcheck[i][j] = e
+    ghat = DomainMatrix(ghat, (n, n), K)
+    if ghat.rank() < n:
+        raise ValueError("The matrix is not homogenised (singular LCCM)")
+
+    # 3) column-wise split of the remainder into lumped and distributed parts
+    parts = [[None] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            e = gcheck[i][j]
+            if not e:
+                continue
+            if kappa[j] == 0:
+                parts[i][j] = (None, e)
+            else:
+                parts[i][j] = _taylor_split(e, kappa[j], L)
+
+    # common (possibly extended) rings
+    dom = R
+    for row in parts:
+        for p in row:
+            if p is not None:
+                dom = dom.unify(p[1].ring)
+    P1 = dom.domain
+    lumped = [[P1.zero] * n for _ in range(n)]
+    dist = [[dom.zero] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            p = parts[i][j]
+            if p is None:
+                continue
+            if p[0] is not None:
+                lumped[i][j] = convert_poly(p[0], P1.ring)
+            dist[i][j] = p[1].lift(dom)
+
+    return HcfOperators(
+        col_shifts=[L.value(k) for k in col_keys],
+        kappa=kappa,
+        tau_hat=[L.value(k) for k in tau_hat],
+        lccm=ghat,
+        lumped=DomainMatrix(lumped, (n, n), P1),
+        distributed=DomainMatrix(dist, (n, n), dom),
+        shifted=shifted,
+        input_trafo=l_mat,
+    )

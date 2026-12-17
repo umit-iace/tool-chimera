@@ -2109,6 +2109,11 @@ def convert_poly(p: PolyElement, R1: PolyRing) -> PolyElement:
     return R1.from_dict({m: conv(c) for m, c in p.items()})
 
 
+# Lattice basis values converted into a domain, shared by all ExpMod instances
+# (the conversion into algebraic number fields of high degree is expensive).
+_LATTICE_BASIS_VALUES = {}
+
+
 class ExpMod:
     """
     Reduction r_tau = exp(tau*s) mod d for a fixed monic polynomial d, i.e. the
@@ -2254,13 +2259,33 @@ class ExpMod:
             P1 = self._root_rings[lam] = P.clone(domain=P.domain.unify(Kc))
         return P1
 
+    def _lattice_value(self, key, K):
+        """
+        The exponent with the lattice key ``key`` as element of the domain K.
+
+        Converting the exponents individually into an algebraic number field
+        requires a field isomorphism each time, which is expensive for fields
+        of high degree (e.g. several square roots). Hence, only the basis
+        vectors are converted (once per domain) and the exponent is obtained
+        as their integer combination.
+        """
+        ck = (K, tuple(self.lattice.basis))
+        basis = _LATTICE_BASIS_VALUES.get(ck)
+        if basis is None:
+            basis = _LATTICE_BASIS_VALUES[ck] = [K.from_sympy(b) for b in self.lattice.basis]
+        val = K.zero
+        for b, n in zip(basis, key):
+            if n:
+                val += K.convert(n) * b
+        return val
+
     def _root_reduction(self, key, tau, lam, m) -> PolyElement:
         """ exp(tau*s) mod (s - lam)^m in the root form. """
         P1 = self._root_ring(lam)
         K1 = P1.domain
         s = P1.gens[0]
         x = s - P1.ground_new(K1.from_sympy(sympify(lam)))
-        t = P1.ground_new(K1.from_sympy(tau))
+        t = P1.ground_new(self._lattice_value(key, K1))
 
         # sum_{k<m} tau^k (s - lam)^k / k!
         taylor, term, xk = P1.zero, P1.one, P1.one
